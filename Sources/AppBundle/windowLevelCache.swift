@@ -11,7 +11,7 @@ func getWindowLevel(for windowId: UInt32) -> MacOsWindowLevel? {
     let state = signposter.beginInterval("windowLevelList")
     defer { signposter.endInterval("windowLevelList", state) }
     var result: [UInt32: MacOsWindowLevel] = [:]
-    let options = CGWindowListOption(arrayLiteral: .excludeDesktopElements, .optionOnScreenOnly)
+    let options = CGWindowListOption(arrayLiteral: .excludeDesktopElements, .optionAll)
     guard let cfArray = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [CFDictionary] else { return nil }
     for elem in cfArray {
         let dict = elem as NSDictionary
