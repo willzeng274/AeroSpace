@@ -39,6 +39,8 @@ func setUpWorkspacesForTests() {
     TestApp.shared.focusedWindow = nil
     TestApp.shared.windows = []
     resetFocusHistoryForTests()
+
+    global_layoutForNextDetectedWindow = nil
 }
 
 extension ParsedCmd {

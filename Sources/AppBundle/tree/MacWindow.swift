@@ -41,7 +41,7 @@ final class MacWindow: Window {
 
         try await debugWindowsIfRecording(window, .cancellable)
         if try await !restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
-            await tryOnWindowDetected(window)
+            await runOnWindowDetected(ifConventional: window)
         }
         return window
     }
@@ -278,11 +278,22 @@ func checkOnWindowClosedCallback() async {
 }
 
 @MainActor
-func tryOnWindowDetected(_ window: Window) async {
+func runOnWindowDetected(ifConventional window: Window) async {
     switch window.windowParentCases {
         case .tilingContainer, .floatingWindowsContainer, .macosMinimizedWindowsContainer,
              .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer:
+            let layout = global_layoutForNextDetectedWindow
+            global_layoutForNextDetectedWindow = nil
+            // Upstream applies the scheduled layout before the callbacks and once more after them
+            // from an async defer, which the Swift 6.3 toolchain this fork builds with doesn't have.
+            func applyScheduledLayout() async {
+                guard let layout else { return }
+                _ = await LayoutCommand(args: LayoutCmdArgs(rawArgs: [], toggleBetween: [layout]))
+                    .run(.defaultEnv.withWindowId(window.windowId), .emptyStdin)
+            }
+            await applyScheduledLayout()
             _ = await onWindowDetected(.defaultEnv, CmdIoImpl.emptyStdinIgnoringOut, window)
+            await applyScheduledLayout()
         case .macosPopupWindowsContainer, .unbound:
             break
     }
