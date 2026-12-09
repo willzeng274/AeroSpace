@@ -309,9 +309,9 @@ final class MacApp: AbstractApp {
 
     func getMacosWindowNativeState(_ windowId: UInt32, _ cm: CancellationMode) async throws -> MacosWindowNativeState? {
         try await withWindow(windowId, cm) { window, job in
-            if window.get(Ax.isFullscreenAttr) == true { return .nativeFullscreen }
-            try job.checkCancellation()
-            if window.get(Ax.minimizedAttr) == true { return .nativeMinimized }
+            let (isFullscreen, isMinimized) = window.getMultiple(Ax.isFullscreenAttr, Ax.minimizedAttr)
+            if isFullscreen == true { return .nativeFullscreen }
+            if isMinimized == true { return .nativeMinimized }
             return .normal
         }
     }
@@ -547,16 +547,8 @@ extension [UInt32: AxWindow] {
 
 private func getAxRect(window: AXUIElement, job: RunLoopJob) throws -> Rect? {
     try job.checkCancellation()
-    let state = signposter.beginInterval("getAxRect")
-    defer { signposter.endInterval("getAxRect", state) }
-    let keys = [kAXPositionAttribute, kAXSizeAttribute] as CFArray
-    var raw: CFArray?
-    let status = unsafe AXUIElementCopyMultipleAttributeValues(window, keys, [], &raw)
-    guard status == .success, let values = raw as? [AnyObject], values.count == 2,
-          CFGetTypeID(values[0]) == AXValueGetTypeID(), CFGetTypeID(values[1]) == AXValueGetTypeID(),
-          AXValueGetType(values[0] as! AXValue) == .cgPoint, AXValueGetType(values[1] as! AXValue) == .cgSize,
-          let topLeftCorner = Ax.topLeftCornerAttr.getter(values[0]), let size = Ax.sizeAttr.getter(values[1])
-    else { return nil }
+    let (topLeftCorner, size) = window.getMultiple(Ax.topLeftCornerAttr, Ax.sizeAttr)
+    guard let topLeftCorner, let size else { return nil }
     return Rect(topLeftX: topLeftCorner.x, topLeftY: topLeftCorner.y, width: size.width, height: size.height)
 }
 
