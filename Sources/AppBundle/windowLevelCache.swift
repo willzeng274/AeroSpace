@@ -11,11 +11,14 @@ import Foundation
         return cache[windowId]
     }
     let latch = AwaitableOneTimeBroadcastLatch()
-    defer { await latch.signalToAll() }
     wip = latch
     cache = await computeCache()
     wip = nil
-    return cache[windowId]
+    // Read the cache before the suspension point below. Upstream signals from an async defer,
+    // which the Swift 6.3 toolchain this fork builds with doesn't have.
+    let level = cache[windowId]
+    await latch.signalToAll()
+    return level
 }
 
 @concurrent private func computeCache() async -> [UInt32: MacOsWindowLevel] {
