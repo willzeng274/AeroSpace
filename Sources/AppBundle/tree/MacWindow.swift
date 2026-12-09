@@ -41,9 +41,7 @@ final class MacWindow: Window {
 
         try await debugWindowsIfRecording(window, .cancellable)
         if try await !restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
-            let callbacks = signposter.beginInterval("onWindowDetected")
             await tryOnWindowDetected(window)
-            signposter.endInterval("onWindowDetected", callbacks)
         }
         return window
     }
@@ -87,6 +85,7 @@ final class MacWindow: Window {
         if MacWindow.allWindowsMap.removeValue(forKey: windowId) == nil {
             return
         }
+        hasUnreportedClosedWindow = true
         OverlayManager.shared.handleWindowClosed(windowId: windowId)
         if !skipClosedWindowsCache { cacheClosedWindowIfNeeded() }
         let parent = unbindFromParent().parent
@@ -126,6 +125,9 @@ final class MacWindow: Window {
     override func getTitle(_ cm: CancellationMode) async throws -> String { try await macApp.getAxTitle(windowId, cm) ?? "" }
     override func isMacosFullscreen(_ cm: CancellationMode) async throws -> Bool { try await macApp.isMacosNativeFullscreen(windowId, cm) == true }
     override func isMacosMinimized(_ cm: CancellationMode) async throws -> Bool { try await macApp.isMacosNativeMinimized(windowId, cm) == true }
+    override func getMacosWindowNativeState(_ cm: CancellationMode) async throws -> MacosWindowNativeState {
+        try await macApp.getMacosWindowNativeState(windowId, cm) ?? .normal
+    }
 
     @MainActor override func nativeFocus() {
         macApp.nativeFocus(windowId)
@@ -263,6 +265,18 @@ private func unbindAndGetBindingDataForNewTilingWindow(_ workspace: Workspace, w
     }
 }
 
+/// Set when a window leaves the model, cleared once `on-window-closed` has run for it.
+@MainActor private var hasUnreportedClosedWindow = false
+
+/// Runs `on-window-closed` once for all windows closed since the last call. It runs after the
+/// layout, so the commands see the remaining windows in their new places.
+@MainActor
+func checkOnWindowClosedCallback() async {
+    guard hasUnreportedClosedWindow else { return }
+    hasUnreportedClosedWindow = false
+    _ = await config.onWindowClosed.run(.defaultEnv, CmdIoImpl.emptyStdinIgnoringOut)
+}
+
 @MainActor
 func tryOnWindowDetected(_ window: Window) async {
     switch window.windowParentCases {
@@ -300,9 +314,6 @@ extension WindowDetectedCallback {
                 if let startupMatcher = matcher.duringAeroSpaceStartup, startupMatcher != isStartup {
                     return false
                 }
-                if let regex = matcher.windowTitleRegexSubstring, (try? await window.getTitle(.nonCancellable))?.contains(caseInsensitiveRegex: regex) != true {
-                    return false
-                }
                 if let appId = matcher.appId, appId != window.app.rawAppBundleId {
                     return false
                 }
@@ -310,6 +321,10 @@ extension WindowDetectedCallback {
                     return false
                 }
                 if let workspace = matcher.workspace, workspace != window.nodeWorkspace?.name {
+                    return false
+                }
+                // The title needs a round trip to the app, so it is checked last.
+                if let regex = matcher.windowTitleRegexSubstring, (try? await window.getTitle(.nonCancellable))?.contains(caseInsensitiveRegex: regex) != true {
                     return false
                 }
                 return true

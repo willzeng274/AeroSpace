@@ -143,6 +143,31 @@ func checkCancellation(_ cm: CancellationMode = .cancellable) throws(Cancellatio
     }
 }
 
+/// Carries a main-actor value out of a task group child without requiring it to be Sendable.
+private final class MainActorRef<T>: Sendable {
+    @MainActor let value: T
+    @MainActor init(_ value: T) { self.value = value }
+}
+
+extension Array {
+    /// Starts the transform for every element before awaiting any of them, and returns the
+    /// results in the order of the elements.
+    @MainActor
+    func mapConcurrentlyOnMain<R>(_ transform: @escaping @Sendable @MainActor (Element) async throws -> R) async throws -> [R] {
+        try await withThrowingTaskGroup(of: (Int, MainActorRef<R>).self) { group in
+            for (index, item) in enumerated() {
+                try checkCancellation()
+                group.addTask { @Sendable @MainActor in (index, MainActorRef(try await transform(item))) }
+            }
+            var results: [R?] = Array<R?>(repeating: nil, count: count)
+            for try await (index, result) in group {
+                results[index] = result.value
+            }
+            return results.map { $0.orDie() }
+        }
+    }
+}
+
 public enum CancellationMode: Equatable, Sendable {
     case cancellable
     case nonCancellable

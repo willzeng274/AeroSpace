@@ -61,6 +61,7 @@ struct Config: ConvenienceMutable {
     var workspaceToMonitorForceAssignment: [String: [MonitorDescription]] = [:]
     var modes: [String: Mode] = [:]
     var onWindowDetected: [WindowDetectedCallback] = []
+    var onWindowClosed: Shell<any Command> = .empty
     var onModeChanged: Shell<any Command> = .empty
 }
 

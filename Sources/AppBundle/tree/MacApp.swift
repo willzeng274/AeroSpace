@@ -50,6 +50,7 @@ final class MacApp: AbstractApp {
     var lastNativeFocusedWindowId: UInt32? = nil
     private var thread: Thread?
     private var setFrameJobs: [UInt32: RunLoopJob] = [:]
+    private var lastRequestedFrames: [UInt32: RequestedFrame] = [:]
     @MainActor private static var focusJob: RunLoopJob? = nil
 
     /*conforms*/ var name: String? { nsApp.localizedName }
@@ -135,7 +136,7 @@ final class MacApp: AbstractApp {
 
     func closeAndUnregisterAxWindow(_ windowId: UInt32) {
         if serverArgs.isReadOnly { return }
-        setFrameJobs.removeValue(forKey: windowId)?.cancel()
+        cancelFrameJob(windowId)
         _ = withWindowAsync(windowId, .cancellable) { [windows] window, job in
             guard let closeButton = window.get(Ax.closeButtonAttr) else { return }
             if AXUIElementPerformAction(closeButton.cast, kAXPressAction as CFString) == .success {
@@ -184,7 +185,11 @@ final class MacApp: AbstractApp {
     }
 
     func setAxFrame(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?) {
-        setFrameJobs.removeValue(forKey: windowId)?.cancel()
+        let request = RequestedFrame(topLeft: topLeft, size: size, uptime: ProcessInfo.processInfo.systemUptime)
+        // One event leads to several layout passes that mostly ask for the frame a window already has.
+        if let last = lastRequestedFrames[windowId], last.isRepeated(by: request) { return }
+        cancelFrameJob(windowId)
+        lastRequestedFrames[windowId] = request
         setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable) { [axApp] window, job in
             try disableAnimations(app: axApp.threadGuarded, job) {
                 try setFrame(window, topLeft, size, job)
@@ -192,8 +197,20 @@ final class MacApp: AbstractApp {
         }
     }
 
-    func setAxFrameForTermination(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?) {
+    /// Cancels the window's queued frame change. The cancelled change may not have been applied,
+    /// so the next `setAxFrame` must not be treated as a repeat of it.
+    private func cancelFrameJob(_ windowId: UInt32) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
+        lastRequestedFrames[windowId] = nil
+    }
+
+    /// The window reported a move or a resize, so the frame requested last may no longer be in effect.
+    func forgetRequestedFrame(_ windowId: UInt32) {
+        lastRequestedFrames[windowId] = nil
+    }
+
+    func setAxFrameForTermination(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?) {
+        cancelFrameJob(windowId)
         let semaphore = DispatchSemaphore(value: 0)
         let job = withWindowAsync(windowId, .nonCancellable) { [axApp] window, job in
             try? disableAnimations(app: axApp.threadGuarded, job) {
@@ -249,14 +266,14 @@ final class MacApp: AbstractApp {
     }
 
     func setNativeFullscreen(_ windowId: UInt32, _ value: Bool) {
-        setFrameJobs.removeValue(forKey: windowId)?.cancel()
+        cancelFrameJob(windowId)
         setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable) { window, job in
             window.set(Ax.isFullscreenAttr, value)
         }
     }
 
     func setNativeMinimized(_ windowId: UInt32, _ value: Bool) {
-        setFrameJobs.removeValue(forKey: windowId)?.cancel()
+        cancelFrameJob(windowId)
         setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable) { window, job in
             window.set(Ax.minimizedAttr, value)
         }
@@ -277,6 +294,15 @@ final class MacApp: AbstractApp {
     func getAxTitle(_ windowId: UInt32, _ cm: CancellationMode) async throws -> String? {
         try await withWindow(windowId, cm) { window, job in
             window.get(Ax.titleAttr)
+        }
+    }
+
+    func getMacosWindowNativeState(_ windowId: UInt32, _ cm: CancellationMode) async throws -> MacosWindowNativeState? {
+        try await withWindow(windowId, cm) { window, job in
+            if window.get(Ax.isFullscreenAttr) == true { return .nativeFullscreen }
+            try job.checkCancellation()
+            if window.get(Ax.minimizedAttr) == true { return .nativeMinimized }
+            return .normal
         }
     }
 
@@ -333,6 +359,27 @@ final class MacApp: AbstractApp {
         }
     }
 
+    /// Refreshes only the given apps. Apps that terminated in the meantime are left out of the result.
+    @MainActor
+    static func refreshAndGetAliveWindowIds(of apps: [MacApp], frontmostAppBundleId: String?) async throws -> [MacApp: [UInt32]] {
+        try await withThrowingTaskGroup(of: (pid_t, [UInt32]).self, returning: [MacApp: [UInt32]].self) { group in
+            for pid in apps.map(\.pid) {
+                try checkCancellation()
+                group.addTask { @Sendable @MainActor in
+                    guard let app = MacApp.allAppsMap[pid] else { return (pid, []) }
+                    return (pid, try await app.refreshAndGetAliveWindowIds(frontmostAppBundleId: frontmostAppBundleId))
+                }
+            }
+            var result: [MacApp: [UInt32]] = [:]
+            for try await (pid, windowIds) in group {
+                if let app = MacApp.allAppsMap[pid] {
+                    result[app] = windowIds
+                }
+            }
+            return result
+        }
+    }
+
     private func refreshAndGetAliveWindowIds(frontmostAppBundleId: String?) async throws -> [UInt32] {
         if nsApp.isTerminated {
             await destroy()
@@ -361,7 +408,7 @@ final class MacApp: AbstractApp {
         }
         windowsCount = alive.count
         for windowId in dead {
-            setFrameJobs.removeValue(forKey: windowId)?.cancel()
+            cancelFrameJob(windowId)
         }
         return alive
     }
@@ -372,6 +419,7 @@ final class MacApp: AbstractApp {
             job.cancel()
         }
         setFrameJobs = [:]
+        lastRequestedFrames = [:]
         thread?.runInLoopAsync(job: RunLoopJob(.nonCancellable)) { job in CFRunLoopStop(CFRunLoopGetCurrent()) }
         thread = nil // Disallow all future job submissions
     }
@@ -392,6 +440,21 @@ final class MacApp: AbstractApp {
             guard let window = windows.threadGuarded[windowId] else { return }
             try? body(window.ax, job)
         } ?? .cancelled
+    }
+}
+
+/// A frame handed to `MacApp.setAxFrame`.
+private struct RequestedFrame {
+    let topLeft: CGPoint?
+    let size: CGSize?
+    let uptime: TimeInterval
+
+    /// Repeats are skipped only for a short while. It bounds how long a window can stay
+    /// misplaced if it moved without reporting it.
+    private static let repeatWindow: TimeInterval = 1
+
+    func isRepeated(by other: RequestedFrame) -> Bool {
+        topLeft == other.topLeft && size == other.size && other.uptime - uptime < RequestedFrame.repeatWindow
     }
 }
 

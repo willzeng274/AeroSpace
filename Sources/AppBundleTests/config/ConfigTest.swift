@@ -557,6 +557,7 @@ final class ConfigTest: XCTestCase {
             on-mode-changed = ['focus right', 'focus up']
             on-focused-monitor-changed = 'focus down'
             on-monitor-changed = 'exec-and-forget sketchybar --trigger aerospace_monitor_change'
+            on-window-closed = 'exec-and-forget sketchybar --trigger aerospace_window_change'
             """,
         )
         assertEquals(result.errors, [])
@@ -565,6 +566,7 @@ final class ConfigTest: XCTestCase {
         assertEquals(result.config.onModeChanged.flatten().count, 2)
         assertEquals(result.config.onFocusedMonitorChanged.flatten().count, 1)
         assertEquals(result.config.onMonitorChanged.flatten().count, 1)
+        assertEquals(result.config.onWindowClosed.flatten().count, 1)
     }
 
     func testOnFocusChangedTypeError() {

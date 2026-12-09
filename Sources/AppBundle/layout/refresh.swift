@@ -8,6 +8,7 @@ private var activeRefreshTask: Task<(), any Error>? = nil
 func scheduleCancellableCompleteRefreshSession(
     _ event: RefreshSessionEvent,
     optimisticallyPreLayoutWorkspaces: Bool = false,
+    sourceAppPid: pid_t? = nil,
 ) {
     activeRefreshTask?.cancel()
     activeRefreshTask = Task.startUnstructured { @MainActor in
@@ -16,52 +17,59 @@ func scheduleCancellableCompleteRefreshSession(
             event,
             assumeCancellable: true,
             optimisticallyPreLayoutWorkspaces: optimisticallyPreLayoutWorkspaces,
+            sourceAppPid: sourceAppPid,
         )
     }
 }
 
+/// Marks one stage of a refresh for Instruments and `log stream --signpost`.
+@MainActor
+private func refreshStage<T>(_ name: StaticString, _ body: @MainActor () async throws -> T) async rethrows -> T {
+    let state = signposter.beginInterval(name)
+    defer { signposter.endInterval(name, state) }
+    return try await body()
+}
+
+/// - Parameter sourceAppPid: The app whose accessibility notification started this session.
 @MainActor
 func runHeavyCompleteRefreshSession(
     _ event: RefreshSessionEvent,
     assumeCancellable: Bool,
     layoutWorkspaces shouldLayoutWorkspaces: Bool = true,
     optimisticallyPreLayoutWorkspaces: Bool = false,
+    sourceAppPid: pid_t? = nil,
 ) async {
     let state = signposter.beginInterval(#function, "event: \(String(describing: event), privacy: .public)")
     defer { signposter.endInterval(#function, state) }
     if !TrayMenuModel.shared.isEnabled { return }
     let res = await Result {
         try await $refreshSessionEvent.withValue(event) {
-            var stage = signposter.beginInterval("heavy.nativeFocused")
-            let nativeFocused = try await getNativeFocusedWindow(.cancellable)
+            let nativeFocused = try await refreshStage("refresh.nativeFocus") { try await getNativeFocusedWindow(.cancellable) }
             if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
             updateFocusCache(nativeFocused)
-            signposter.endInterval("heavy.nativeFocused", stage)
 
-            if shouldLayoutWorkspaces && optimisticallyPreLayoutWorkspaces {
-                stage = signposter.beginInterval("heavy.preLayout")
-                try await layoutWorkspaces()
-                signposter.endInterval("heavy.preLayout", stage)
-            }
+            if shouldLayoutWorkspaces && optimisticallyPreLayoutWorkspaces { try await layoutWorkspaces() }
 
-            stage = signposter.beginInterval("heavy.refreshModel")
             await refreshModel_nonCancellable()
-            signposter.endInterval("heavy.refreshModel", stage)
-            try await refresh()
-            stage = signposter.beginInterval("heavy.trayAndMonitors")
+            if shouldLayoutWorkspaces {
+                // macOS throttles apps that have nothing on screen, and they can take 100 ms or more
+                // to answer. Lay out what the user can see before asking every other app.
+                try await refreshStage("refresh.visibleApps") {
+                    let apps = appsNeededForFirstLayout(sourceAppPid: sourceAppPid)
+                    try await refresh(onlyApps: apps)
+                    try await normalizeLayoutReason(onlyAppsWithPids: apps.map(\.pid).toSet())
+                    try await layoutWorkspaces()
+                    await checkOnWindowClosedCallback()
+                }
+            }
+            try await refreshStage("refresh.allApps") { try await refresh() }
             gcMonitors()
 
             updateTrayText()
             SecureInputPanel.shared.refresh()
-            signposter.endInterval("heavy.trayAndMonitors", stage)
-            stage = signposter.beginInterval("heavy.normalizeLayoutReason")
-            try await normalizeLayoutReason()
-            signposter.endInterval("heavy.normalizeLayoutReason", stage)
-            if shouldLayoutWorkspaces {
-                stage = signposter.beginInterval("heavy.layout")
-                try await layoutWorkspaces()
-                signposter.endInterval("heavy.layout", stage)
-            }
+            try await refreshStage("refresh.nativeWindowStates") { try await normalizeLayoutReason() }
+            if shouldLayoutWorkspaces { try await refreshStage("refresh.layout") { try await layoutWorkspaces() } }
+            await checkOnWindowClosedCallback()
             await checkOnMonitorChangedCallback()
             if OverlayManager.shared.hasPinnedWindows { OverlayManager.shared.updateOverlayState() }
         }
@@ -73,16 +81,21 @@ func runHeavyCompleteRefreshSession(
     }
 }
 
+/// - Parameter isReadOnlyQuery: The body only reports state. Such a session leaves a running
+///   refresh alone and needs neither a relayout nor a follow-up refresh.
 @MainActor
 func runLightSession<T>(
     _ event: RefreshSessionEvent,
     _: RunSessionGuard,
+    isReadOnlyQuery: Bool = false,
     body: @MainActor () async throws -> T,
 ) async throws -> T {
     let state = signposter.beginInterval(#function, "event: \(String(describing: event), privacy: .public)")
     defer { signposter.endInterval(#function, state) }
-    activeRefreshTask?.cancel() // Give priority to runSession
-    activeRefreshTask = nil
+    if !isReadOnlyQuery {
+        activeRefreshTask?.cancel() // Give priority to runSession
+        activeRefreshTask = nil
+    }
     return try await $refreshSessionEvent.withValue(event) {
         let nativeFocused = try await getNativeFocusedWindow(.cancellable)
         if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
@@ -97,16 +110,14 @@ func runLightSession<T>(
 
         updateTrayText()
         SecureInputPanel.shared.refresh()
-        if !event.isFocusFollowsMouse {
-            let stage = signposter.beginInterval("light.layout")
-            try await layoutWorkspaces()
-            signposter.endInterval("light.layout", stage)
-        }
+        let changesLayout = !event.isFocusFollowsMouse && !isReadOnlyQuery
+        if changesLayout { try await layoutWorkspaces() }
         if OverlayManager.shared.hasPinnedWindows { OverlayManager.shared.updateOverlayState() }
         if focusBefore != focusAfter {
             focusAfter?.nativeFocus() // syncFocusToMacOs
         }
-        if !event.isFocusFollowsMouse { scheduleCancellableCompleteRefreshSession(event) }
+        await checkOnWindowClosedCallback()
+        if changesLayout { scheduleCancellableCompleteRefreshSession(event) }
         return result
     }
 }
@@ -142,18 +153,37 @@ func refreshModel_nonCancellable() async {
     }
 }
 
+/// Apps whose windows are on screen, the frontmost app, and the app that reported the event.
 @MainActor
-private func refresh() async throws {
+private func appsNeededForFirstLayout(sourceAppPid: pid_t?) -> [MacApp] {
+    var pids: Set<pid_t> = []
+    for monitor in monitorInfos {
+        for window in monitor.activeWorkspace.allLeafWindowsRecursive {
+            pids.insert(window.app.pid)
+        }
+    }
+    if let frontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier { pids.insert(frontmostPid) }
+    if let sourceAppPid { pids.insert(sourceAppPid) }
+    return pids.compactMap { MacApp.allAppsMap[$0] }
+}
+
+/// - Parameter apps: Refresh only these apps and leave the windows of every other app untouched.
+///   `nil` refreshes all apps.
+@MainActor
+private func refresh(onlyApps apps: [MacApp]? = nil) async throws {
     // Garbage collect terminated apps and windows before working with all windows
-    var stage = signposter.beginInterval("heavy.refreshApps")
-    let mapping = try await MacApp.refreshAllAndGetAliveWindowIds(frontmostAppBundleId: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
-    signposter.endInterval("heavy.refreshApps", stage)
-    stage = signposter.beginInterval("heavy.registerWindows")
-    defer { signposter.endInterval("heavy.registerWindows", stage) }
+    let frontmostAppBundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+    let mapping = if let apps {
+        try await MacApp.refreshAndGetAliveWindowIds(of: apps, frontmostAppBundleId: frontmostAppBundleId)
+    } else {
+        try await MacApp.refreshAllAndGetAliveWindowIds(frontmostAppBundleId: frontmostAppBundleId)
+    }
     let aliveWindowIds = mapping.values.flatMap(id).toSet()
+    let refreshedPids = apps?.map(\.pid).toSet()
 
     for window in MacWindow.allWindows {
-        if !aliveWindowIds.contains(window.windowId) {
+        let wasRefreshed = refreshedPids?.contains(window.app.pid) ?? true
+        if wasRefreshed && !aliveWindowIds.contains(window.windowId) {
             window.garbageCollect(skipClosedWindowsCache: false)
         }
     }
@@ -169,10 +199,11 @@ private func refresh() async throws {
 
 func refreshObs(_: AXObserver, _: AXUIElement, notif: CFString, _: UnsafeMutableRawPointer?) {
     let notif = notif as String
+    let sourceAppPid = axTaskLocalAppThreadToken?.pid
     signposter.emitEvent("axNotification", "\(notif, privacy: .public)")
     Task.startUnstructured { @MainActor in
         if !TrayMenuModel.shared.isEnabled { return }
-        scheduleCancellableCompleteRefreshSession(.ax(notif))
+        scheduleCancellableCompleteRefreshSession(.ax(notif), sourceAppPid: sourceAppPid)
     }
 }
 

@@ -21,6 +21,7 @@ extension TreeNode {
                 lastAppliedLayoutPhysicalRect = physicalRect
                 lastAppliedLayoutVirtualRect = virtual
                 try await workspace.rootTilingContainer.layoutRecursive(point, width: width, height: height, virtual: virtual, context)
+                context.tileFrames.apply()
                 try await workspace.floatingWindowsContainer.layoutRecursive(point, width: width, height: height, virtual: virtual, context)
             case .floatingWindowsContainer(let container):
                 for window in container.children.filterIsInstance(of: Window.self) {
@@ -37,9 +38,10 @@ extension TreeNode {
                         lastAppliedLayoutPhysicalRect = nil
                         window.layoutFullscreen(context)
                     } else {
+                        let isFirstLayout = lastAppliedLayoutPhysicalRect == nil
                         lastAppliedLayoutPhysicalRect = physicalRect
                         window.isFullscreen = false
-                        window.setAxFrame(point, CGSize(width: width, height: height))
+                        context.tileFrames.add(window, point, CGSize(width: width, height: height), isFirstLayout: isFirstLayout)
                     }
                 }
             case .tilingContainer(let container):
@@ -58,13 +60,33 @@ extension TreeNode {
     }
 }
 
+/// The frames of tiled windows computed by one layout pass over a workspace.
+@MainActor
+private final class TileFrames {
+    private var frames: [(window: Window, topLeft: CGPoint, size: CGSize, isFirstLayout: Bool)] = []
+
+    func add(_ window: Window, _ topLeft: CGPoint, _ size: CGSize, isFirstLayout: Bool) {
+        frames.append((window, topLeft, size, isFirstLayout))
+    }
+
+    /// An app resizes its windows one after another. A window that was never laid out still has
+    /// the frame its app picked, so it goes ahead of the siblings that only make room for it.
+    func apply() {
+        for frame in frames where frame.isFirstLayout { frame.window.setAxFrame(frame.topLeft, frame.size) }
+        for frame in frames where !frame.isFirstLayout { frame.window.setAxFrame(frame.topLeft, frame.size) }
+        frames = []
+    }
+}
+
 private struct LayoutContext {
     let workspace: Workspace
     let resolvedGaps: ResolvedGaps
+    let tileFrames: TileFrames
 
     @MainActor
     init(_ workspace: Workspace) {
         self.workspace = workspace
+        self.tileFrames = TileFrames()
         self.resolvedGaps = ResolvedGaps(gaps: config.gaps, monitor: workspace.workspaceMonitor)
     }
 }
