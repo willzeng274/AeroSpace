@@ -112,6 +112,26 @@ public func throwT<T, E: Error>(_ error: E) throws(E) -> T { throw error }
 
 public func getStringStacktrace() -> String { Thread.callStackSymbols.joined(separator: "\n") }
 
+/// A call stack that is cheap to capture. Turning it into text takes about a millisecond,
+/// so that is left until somebody reads `description`.
+public struct CapturedStacktrace: CustomStringConvertible, Sendable {
+    private let returnAddresses: [UInt]
+
+    public init() {
+        returnAddresses = Thread.callStackReturnAddresses.map(\.uintValue)
+    }
+
+    public var description: String {
+        let count = returnAddresses.count
+        var frames = unsafe returnAddresses.map { unsafe UnsafeMutableRawPointer(bitPattern: $0) }
+        guard let symbols = unsafe backtrace_symbols(&frames, Int32(count)) else { return "" }
+        defer { unsafe free(symbols) }
+        return (0 ..< count)
+            .map { index in unsafe symbols[index].map { unsafe String(cString: $0) } ?? "?" }
+            .joined(separator: "\n")
+    }
+}
+
 @inlinable public func die(_ message: String = "", fileId: MyFileId = #myFileId) -> Never {
     dieT(message, fileId: fileId)
 }
