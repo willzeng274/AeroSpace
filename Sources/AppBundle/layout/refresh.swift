@@ -4,21 +4,67 @@ import Common
 @MainActor
 private var activeRefreshTask: Task<(), any Error>? = nil
 
+private struct RefreshRequest {
+    let event: RefreshSessionEvent
+    let optimisticallyPreLayoutWorkspaces: Bool
+    let sourceAppPid: pid_t?
+}
+
+@MainActor private var lastRefreshSessionId = 0
+/// The scheduled refresh session that hasn't laid out the on-screen windows yet.
+@MainActor private var sessionBeforeFirstLayout: Int? = nil
+/// The latest request that arrived while `sessionBeforeFirstLayout` was still at work.
+@MainActor private var deferredRefreshRequest: RefreshRequest? = nil
+
+/// - Parameter sourceAppPid: The app whose accessibility notification asks for the refresh.
 @MainActor
 func scheduleCancellableCompleteRefreshSession(
     _ event: RefreshSessionEvent,
     optimisticallyPreLayoutWorkspaces: Bool = false,
     sourceAppPid: pid_t? = nil,
 ) {
+    let request = RefreshRequest(
+        event: event,
+        optimisticallyPreLayoutWorkspaces: optimisticallyPreLayoutWorkspaces,
+        sourceAppPid: sourceAppPid,
+    )
+    // One window change sends several notifications in a row. Restarting on each of them throws
+    // away the answers a slow app has already given, so the first layout keeps slipping. Let the
+    // session lay out first and refresh again right after.
+    if sessionBeforeFirstLayout != nil {
+        deferredRefreshRequest = request
+        return
+    }
+    startRefreshSession(request)
+}
+
+@MainActor
+private func startRefreshSession(_ request: RefreshRequest) {
     activeRefreshTask?.cancel()
+    lastRefreshSessionId += 1
+    let sessionId = lastRefreshSessionId
+    sessionBeforeFirstLayout = sessionId
     activeRefreshTask = Task.startUnstructured { @MainActor in
+        // Also covers a session that is cancelled before it lays out.
+        defer { finishFirstLayout(ofSession: sessionId) }
         try checkCancellation()
         await runHeavyCompleteRefreshSession(
-            event,
+            request.event,
             assumeCancellable: true,
-            optimisticallyPreLayoutWorkspaces: optimisticallyPreLayoutWorkspaces,
-            sourceAppPid: sourceAppPid,
+            optimisticallyPreLayoutWorkspaces: request.optimisticallyPreLayoutWorkspaces,
+            sourceAppPid: request.sourceAppPid,
+            onFirstLayout: { finishFirstLayout(ofSession: sessionId) },
         )
+    }
+}
+
+@MainActor
+private func finishFirstLayout(ofSession sessionId: Int) {
+    guard sessionBeforeFirstLayout == sessionId else { return }
+    sessionBeforeFirstLayout = nil
+    if let request = deferredRefreshRequest {
+        deferredRefreshRequest = nil
+        startRefreshSession(request)
     }
 }
 
@@ -30,7 +76,9 @@ private func refreshStage<T>(_ name: StaticString, _ body: @MainActor () async t
     return try await body()
 }
 
-/// - Parameter sourceAppPid: The app whose accessibility notification started this session.
+/// - Parameters:
+///   - sourceAppPid: The app whose accessibility notification started this session.
+///   - onFirstLayout: Called once the on-screen windows have been laid out.
 @MainActor
 func runHeavyCompleteRefreshSession(
     _ event: RefreshSessionEvent,
@@ -38,6 +86,7 @@ func runHeavyCompleteRefreshSession(
     layoutWorkspaces shouldLayoutWorkspaces: Bool = true,
     optimisticallyPreLayoutWorkspaces: Bool = false,
     sourceAppPid: pid_t? = nil,
+    onFirstLayout: @MainActor () -> Void = {},
 ) async {
     let state = signposter.beginInterval(#function, "event: \(String(describing: event), privacy: .public)")
     defer { signposter.endInterval(#function, state) }
@@ -61,6 +110,8 @@ func runHeavyCompleteRefreshSession(
                     try await layoutWorkspaces()
                     await checkOnWindowClosedCallback()
                 }
+                onFirstLayout()
+                try checkCancellation()
             }
             try await refreshStage("refresh.allApps") { try await refresh() }
             gcMonitors()
