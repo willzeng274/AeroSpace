@@ -152,10 +152,20 @@ final class MacApp: AbstractApp {
     }
 
     // todo merge together with detectNewWindows
-    func getFocusedWindow(_ cm: CancellationMode) async throws -> Window? {
+    /// - Parameter deferLayoutNotifications: Subscribe a newly found window to move, resize and
+    ///   minimize notifications during the next refresh of the app. The caller must refresh the app.
+    func getFocusedWindow(_ cm: CancellationMode, deferLayoutNotifications: Bool) async throws -> Window? {
         let windowId = try await thread?.runInLoop(cm) { [nsApp, axApp, windows] job in
             try axApp.threadGuarded.get(Ax.focusedWindowAttr)
-                .flatMap { try windows.threadGuarded.getOrRegisterAxWindow(windowId: $0.windowId, $0.ax.cast, nsApp, job) }?
+                .flatMap {
+                    try windows.threadGuarded.getOrRegisterAxWindow(
+                        windowId: $0.windowId,
+                        $0.ax.cast,
+                        nsApp,
+                        job,
+                        deferLayoutNotifications: deferLayoutNotifications,
+                    )
+                }?
                 .windowId
         }
         guard let windowId else { return nil }
@@ -402,6 +412,9 @@ final class MacApp: AbstractApp {
                 try job.checkCancellation()
                 try alive.getOrRegisterAxWindow(windowId: id, window, nsApp, job)
             }
+            for window in alive.values {
+                try window.subscribeToLayoutNotificationsIfNeeded(nsApp, job)
+            }
 
             windows.threadGuarded = alive
             return (Array(alive.keys), Array(dead.keys))
@@ -462,36 +475,68 @@ private final class AxWindow {
     let windowId: UInt32
     let ax: AXUIElement
     // periphery:ignore
-    private let axSubscriptions: [AxSubscription] // keep subscriptions in memory
+    private var axSubscriptions: [AxSubscription] // keep subscriptions in memory
+    private var isSubscribedToLayoutNotifications: Bool
 
-    private init(windowId: UInt32, _ ax: AXUIElement, _ axSubscriptions: [AxSubscription]) {
+    private init(windowId: UInt32, _ ax: AXUIElement, _ axSubscriptions: [AxSubscription], isSubscribedToLayoutNotifications: Bool) {
         self.windowId = windowId
         self.ax = ax
         assert(!axSubscriptions.isEmpty)
         self.axSubscriptions = axSubscriptions
+        self.isSubscribedToLayoutNotifications = isSubscribedToLayoutNotifications
     }
 
-    static func new(windowId: UInt32, _ ax: AXUIElement, _ nsApp: NSRunningApplication, _ job: RunLoopJob) throws -> AxWindow? {
-        let handlers: HandlerToNotifKeyMapping = unsafe [
-            (refreshObs, [kAXUIElementDestroyedNotification, kAXWindowDeminiaturizedNotification, kAXWindowMiniaturizedNotification]),
+    /// - Parameter deferLayoutNotifications: Subscribe only to the destruction of the window for now.
+    ///   An app that is still creating the window answers each request slowly, and the window
+    ///   should get its frame before anything that can wait.
+    static func new(
+        windowId: UInt32,
+        _ ax: AXUIElement,
+        _ nsApp: NSRunningApplication,
+        _ job: RunLoopJob,
+        deferLayoutNotifications: Bool,
+    ) throws -> AxWindow? {
+        let destructionHandlers: HandlerToNotifKeyMapping = unsafe [(refreshObs, [kAXUIElementDestroyedNotification])]
+        let handlers = unsafe deferLayoutNotifications ? destructionHandlers : destructionHandlers + layoutHandlers
+        let subscriptions = try unsafe AxSubscription.bulkSubscribe(nsApp, ax, job, handlers)
+        if subscriptions.isEmpty { return nil }
+        return AxWindow(windowId: windowId, ax, subscriptions, isSubscribedToLayoutNotifications: !deferLayoutNotifications)
+    }
+
+    /// A failed attempt is repeated during the next refresh of the app.
+    func subscribeToLayoutNotificationsIfNeeded(_ nsApp: NSRunningApplication, _ job: RunLoopJob) throws {
+        if isSubscribedToLayoutNotifications { return }
+        let subscriptions = try unsafe AxSubscription.bulkSubscribe(nsApp, ax, job, unsafe AxWindow.layoutHandlers)
+        if subscriptions.isEmpty { return }
+        axSubscriptions += subscriptions
+        isSubscribedToLayoutNotifications = true
+    }
+
+    private static var layoutHandlers: HandlerToNotifKeyMapping {
+        unsafe [
+            (refreshObs, [kAXWindowDeminiaturizedNotification, kAXWindowMiniaturizedNotification]),
             (movedObs, [kAXMovedNotification]),
             (resizedObs, [kAXResizedNotification]),
         ]
-        let subscriptions = try unsafe AxSubscription.bulkSubscribe(nsApp, ax, job, handlers)
-        return !subscriptions.isEmpty ? AxWindow(windowId: windowId, ax, subscriptions) : nil
     }
 }
 
 extension [UInt32: AxWindow] {
     @discardableResult
-    fileprivate mutating func getOrRegisterAxWindow(windowId id: UInt32, _ axWindow: AXUIElement, _ nsApp: NSRunningApplication, _ job: RunLoopJob) throws -> AxWindow? {
+    fileprivate mutating func getOrRegisterAxWindow(
+        windowId id: UInt32,
+        _ axWindow: AXUIElement,
+        _ nsApp: NSRunningApplication,
+        _ job: RunLoopJob,
+        deferLayoutNotifications: Bool = false,
+    ) throws -> AxWindow? {
         if let existing = self[id] { return existing }
         // Delay new window detection if mouse is down
         // It helps with apps that allow dragging their tabs out to create new windows
         // https://github.com/nikitabobko/AeroSpace/issues/1001
         if isLeftMouseButtonDown { return nil }
 
-        if let window = try AxWindow.new(windowId: id, axWindow, nsApp, job) {
+        if let window = try AxWindow.new(windowId: id, axWindow, nsApp, job, deferLayoutNotifications: deferLayoutNotifications) {
             self[id] = window
             return window
         } else {

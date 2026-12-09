@@ -93,7 +93,12 @@ func runHeavyCompleteRefreshSession(
     if !TrayMenuModel.shared.isEnabled { return }
     let res = await Result {
         try await $refreshSessionEvent.withValue(event) {
-            let nativeFocused = try await refreshStage("refresh.nativeFocus") { try await getNativeFocusedWindow(.cancellable) }
+            let knownWindowIds = MacWindow.allWindowsMap.keys
+            // The refresh of the frontmost app below finishes the deferred subscriptions.
+            let nativeFocused = try await refreshStage("refresh.nativeFocus") {
+                try await getNativeFocusedWindow(.cancellable, deferLayoutNotifications: true)
+            }
+            let isFocusedWindowNew = nativeFocused.map { !knownWindowIds.contains($0.windowId) } ?? false
             if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
             updateFocusCache(nativeFocused)
 
@@ -101,6 +106,11 @@ func runHeavyCompleteRefreshSession(
 
             await refreshModel_nonCancellable()
             if shouldLayoutWorkspaces {
+                // A window that just appeared still has the frame its app picked, and its app is
+                // often still busy creating it. Place it before asking that app anything else.
+                if isFocusedWindowNew {
+                    try await refreshStage("refresh.newWindowLayout") { try await layoutWorkspaces() }
+                }
                 // macOS throttles apps that have nothing on screen, and they can take 100 ms or more
                 // to answer. Lay out what the user can see before asking every other app.
                 try await refreshStage("refresh.visibleApps") {
