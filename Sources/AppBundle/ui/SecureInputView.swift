@@ -2,90 +2,67 @@ import AppKit
 import Carbon
 import SwiftUI
 
-private let iconSize = CGSize(width: 50, height: 50)
-private let textSize = CGSize(width: 440, height: 145)
+private let iconSide: CGFloat = 50
 
+/// Shows which app holds Secure Input while it keeps AeroSpace's keyboard shortcuts from working.
 public final class SecureInputPanel: NSPanelHud {
     @MainActor public static var shared: SecureInputPanel = SecureInputPanel()
-    private var hostingView = NSHostingView(rootView: SecureInputView())
+    private var shownOwner: SecureInputOwner?
 
     override private init() {
         super.init()
+        ignoresMouseEvents = true
     }
 
     @MainActor
     public func refresh() {
-        if let activeMode, TrayMenuModel.shared.isEnabled &&
-            config.modes[activeMode]?.bindings.isEmpty == false && IsSecureEventInputEnabled()
-        {
-            if isVisible { return }
-            self.contentView?.subviews.removeAll()
-            hostingView = NSHostingView(rootView: SecureInputView())
-            hostingView.frame = NSRect(x: 0, y: 0, width: iconSize.width, height: iconSize.height)
-            self.contentView?.addSubview(hostingView)
-            let x = mainMonitorInfo.width - iconSize.width - 20
-            let panelFrame = NSRect(x: x, y: 20, width: iconSize.width, height: iconSize.width)
-            self.setFrame(panelFrame, display: true)
-            self.orderFrontRegardless()
-        } else {
+        guard let activeMode, TrayMenuModel.shared.isEnabled,
+              config.modes[activeMode]?.bindings.isEmpty == false, IsSecureEventInputEnabled()
+        else {
             close()
+            return
         }
-    }
+        // macOS reports a different owner as the frontmost app changes.
+        let owner = reportedSecureInputOwner()
+        if isVisible && owner == shownOwner { return }
+        shownOwner = owner
 
-    public func updateFrame(isMinimized: Bool) {
-        let width = isMinimized ? iconSize.width : textSize.width
-        let height = isMinimized ? iconSize.height : textSize.height
-        hostingView.frame = NSRect(x: 0, y: 0, width: width, height: height)
-        let x = mainMonitorInfo.width - width - 20
-        let panelFrame = NSRect(x: x, y: 20, width: width, height: height)
-        self.setFrame(panelFrame, display: true)
+        let hostingView = NSHostingView(rootView: SecureInputView(owner: owner))
+        let size = hostingView.fittingSize
+        hostingView.frame = NSRect(origin: .zero, size: size)
+        contentView?.subviews.removeAll()
+        contentView?.addSubview(hostingView)
+        let x = mainMonitorInfo.width - size.width - 20
+        setFrame(NSRect(x: x, y: 20, width: size.width, height: size.height), display: true)
+        orderFrontRegardless()
     }
 }
 
-struct SecureInputView: View {
-    @State var isMinimized: Bool = true
-    @State private var reportedOwner = unknownAppText
+/// The app macOS reports as holding Secure Input. All fields are nil when it reports none.
+private struct SecureInputOwner: Equatable {
+    var pid: pid_t?
+    var name: String?
+    var icon: NSImage?
 
-    @Environment(\.colorScheme) var colorScheme: ColorScheme
-    private var fontColor: Color {
-        colorScheme == .dark ? Color.black : Color.white
-    }
+    static func == (lhs: SecureInputOwner, rhs: SecureInputOwner) -> Bool { lhs.pid == rhs.pid }
+}
+
+private struct SecureInputView: View {
+    let owner: SecureInputOwner
 
     var body: some View {
-        ZStack(alignment: .center) {
-            Rectangle()
-                .fill(Color.gray.opacity(isMinimized ? 0.8 : 1.0))
-            if isMinimized {
-                Image(systemName: "lock.shield.fill")
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .padding(6)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("AeroSpace cannot respond to keyboard shortcuts while **Secure Input** is active. **Secure Input** is a macOS security feature that prevents applications from reading keyboard events.")
-                    Text("**Secure Input** is activated by: \(reportedOwner)")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
+        if let icon = owner.icon {
+            Image(nsImage: icon)
+                .resizable()
+                .frame(width: iconSide, height: iconSide)
+        } else {
+            Text(owner.name ?? "Secure Input")
                 .font(.title3)
-                .padding(10)
-            }
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .foregroundStyle(fontColor)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onTapGesture {
-            if !isMinimized {
-                SecureInputPanel.shared.refresh()
-            } else {
-                reportedOwner = reportedSecureInputOwner()
-            }
-            isMinimized.toggle()
-            SecureInputPanel.shared.updateFrame(isMinimized: isMinimized)
-        }
-        .frame(
-            width: isMinimized ? iconSize.width : textSize.width,
-            height: isMinimized ? iconSize.height : textSize.height,
-        )
     }
 }
 
@@ -96,21 +73,17 @@ private func secureInputOwnerPid(in sessions: [[String: Any]]) -> pid_t? {
     return pid
 }
 
-private let unknownAppText = "Unknown app"
-
-@MainActor private func reportedSecureInputOwner() -> String {
+@MainActor private func reportedSecureInputOwner() -> SecureInputOwner {
     let root = IORegistryGetRootEntry(kIOMainPortDefault)
-    if root == MACH_PORT_NULL { return unknownAppText }
+    if root == MACH_PORT_NULL { return SecureInputOwner() }
     defer { IOObjectRelease(root) }
 
-    guard let sessions = unsafe IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0) else { return unknownAppText }
-    guard let sessions = unsafe sessions.takeRetainedValue() as? [[String: Any]] else { return unknownAppText }
-    guard let pid = secureInputOwnerPid(in: sessions) else { return unknownAppText }
+    guard let sessions = unsafe IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0) else { return SecureInputOwner() }
+    guard let sessions = unsafe sessions.takeRetainedValue() as? [[String: Any]] else { return SecureInputOwner() }
+    guard let pid = secureInputOwnerPid(in: sessions) else { return SecureInputOwner() }
 
-    return [
-        NSRunningApplication(processIdentifier: pid)?.localizedName ?? processName(pid),
-        "PID: \(pid)",
-    ].filterNotNil().joined(separator: ", ")
+    let app = NSRunningApplication(processIdentifier: pid)
+    return SecureInputOwner(pid: pid, name: app?.localizedName ?? processName(pid), icon: app?.icon)
 }
 
 private func processName(_ pid: pid_t) -> String? {
