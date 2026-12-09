@@ -8,6 +8,8 @@ private var cache: [UInt32: MacOsWindowLevel] = [:]
 func getWindowLevel(for windowId: UInt32) -> MacOsWindowLevel? {
     if let existing = cache[windowId] { return existing }
 
+    let state = signposter.beginInterval("windowLevelList")
+    defer { signposter.endInterval("windowLevelList", state) }
     var result: [UInt32: MacOsWindowLevel] = [:]
     let options = CGWindowListOption(arrayLiteral: .excludeDesktopElements, .optionOnScreenOnly)
     guard let cfArray = CGWindowListCopyWindowInfo(options, CGWindowID(0)) as? [CFDictionary] else { return nil }

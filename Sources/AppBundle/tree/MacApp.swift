@@ -439,6 +439,8 @@ extension [UInt32: AxWindow] {
 
 private func getAxRect(window: AXUIElement, job: RunLoopJob) throws -> Rect? {
     try job.checkCancellation()
+    let state = signposter.beginInterval("getAxRect")
+    defer { signposter.endInterval("getAxRect", state) }
     let keys = [kAXPositionAttribute, kAXSizeAttribute] as CFArray
     var raw: CFArray?
     let status = unsafe AXUIElementCopyMultipleAttributeValues(window, keys, [], &raw)

@@ -19,6 +19,8 @@ final class MacWindow: Window {
     @discardableResult
     static func getOrRegister(windowId: UInt32, macApp: MacApp) async throws -> MacWindow {
         if let existing = allWindowsMap[windowId] { return existing }
+        let state = signposter.beginInterval("registerWindow")
+        defer { signposter.endInterval("registerWindow", state) }
         let rect = try await macApp.getAxRect(windowId, .cancellable)
         let data = try await unbindAndGetBindingDataForNewWindow(
             windowId,
@@ -39,7 +41,9 @@ final class MacWindow: Window {
 
         try await debugWindowsIfRecording(window, .cancellable)
         if try await !restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
+            let callbacks = signposter.beginInterval("onWindowDetected")
             await tryOnWindowDetected(window)
+            signposter.endInterval("onWindowDetected", callbacks)
         }
         return window
     }

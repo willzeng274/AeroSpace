@@ -27,25 +27,41 @@ func runHeavyCompleteRefreshSession(
     layoutWorkspaces shouldLayoutWorkspaces: Bool = true,
     optimisticallyPreLayoutWorkspaces: Bool = false,
 ) async {
-    let state = signposter.beginInterval(#function, "event: \(event) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
+    let state = signposter.beginInterval(#function, "event: \(String(describing: event), privacy: .public)")
     defer { signposter.endInterval(#function, state) }
     if !TrayMenuModel.shared.isEnabled { return }
     let res = await Result {
         try await $refreshSessionEvent.withValue(event) {
+            var stage = signposter.beginInterval("heavy.nativeFocused")
             let nativeFocused = try await getNativeFocusedWindow(.cancellable)
             if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
             updateFocusCache(nativeFocused)
+            signposter.endInterval("heavy.nativeFocused", stage)
 
-            if shouldLayoutWorkspaces && optimisticallyPreLayoutWorkspaces { try await layoutWorkspaces() }
+            if shouldLayoutWorkspaces && optimisticallyPreLayoutWorkspaces {
+                stage = signposter.beginInterval("heavy.preLayout")
+                try await layoutWorkspaces()
+                signposter.endInterval("heavy.preLayout", stage)
+            }
 
+            stage = signposter.beginInterval("heavy.refreshModel")
             await refreshModel_nonCancellable()
+            signposter.endInterval("heavy.refreshModel", stage)
             try await refresh()
+            stage = signposter.beginInterval("heavy.trayAndMonitors")
             gcMonitors()
 
             updateTrayText()
             SecureInputPanel.shared.refresh()
+            signposter.endInterval("heavy.trayAndMonitors", stage)
+            stage = signposter.beginInterval("heavy.normalizeLayoutReason")
             try await normalizeLayoutReason()
-            if shouldLayoutWorkspaces { try await layoutWorkspaces() }
+            signposter.endInterval("heavy.normalizeLayoutReason", stage)
+            if shouldLayoutWorkspaces {
+                stage = signposter.beginInterval("heavy.layout")
+                try await layoutWorkspaces()
+                signposter.endInterval("heavy.layout", stage)
+            }
             await checkOnMonitorChangedCallback()
             if OverlayManager.shared.hasPinnedWindows { OverlayManager.shared.updateOverlayState() }
         }
@@ -63,7 +79,7 @@ func runLightSession<T>(
     _: RunSessionGuard,
     body: @MainActor () async throws -> T,
 ) async throws -> T {
-    let state = signposter.beginInterval(#function, "event: \(event) axTaskLocalAppThreadToken: \(axTaskLocalAppThreadToken?.idForDebug)")
+    let state = signposter.beginInterval(#function, "event: \(String(describing: event), privacy: .public)")
     defer { signposter.endInterval(#function, state) }
     activeRefreshTask?.cancel() // Give priority to runSession
     activeRefreshTask = nil
@@ -81,7 +97,11 @@ func runLightSession<T>(
 
         updateTrayText()
         SecureInputPanel.shared.refresh()
-        if !event.isFocusFollowsMouse { try await layoutWorkspaces() }
+        if !event.isFocusFollowsMouse {
+            let stage = signposter.beginInterval("light.layout")
+            try await layoutWorkspaces()
+            signposter.endInterval("light.layout", stage)
+        }
         if OverlayManager.shared.hasPinnedWindows { OverlayManager.shared.updateOverlayState() }
         if focusBefore != focusAfter {
             focusAfter?.nativeFocus() // syncFocusToMacOs
@@ -125,7 +145,11 @@ func refreshModel_nonCancellable() async {
 @MainActor
 private func refresh() async throws {
     // Garbage collect terminated apps and windows before working with all windows
+    var stage = signposter.beginInterval("heavy.refreshApps")
     let mapping = try await MacApp.refreshAllAndGetAliveWindowIds(frontmostAppBundleId: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+    signposter.endInterval("heavy.refreshApps", stage)
+    stage = signposter.beginInterval("heavy.registerWindows")
+    defer { signposter.endInterval("heavy.registerWindows", stage) }
     let aliveWindowIds = mapping.values.flatMap(id).toSet()
 
     for window in MacWindow.allWindows {
@@ -145,6 +169,7 @@ private func refresh() async throws {
 
 func refreshObs(_: AXObserver, _: AXUIElement, notif: CFString, _: UnsafeMutableRawPointer?) {
     let notif = notif as String
+    signposter.emitEvent("axNotification", "\(notif, privacy: .public)")
     Task.startUnstructured { @MainActor in
         if !TrayMenuModel.shared.isEnabled { return }
         scheduleCancellableCompleteRefreshSession(.ax(notif))
