@@ -83,7 +83,7 @@ extension ParserProtocol {
                             _ c: inout ConfigParserContext) -> S
     {
         if let value = parse(value, backtrace, &c).getOrNil(appendErrorTo: &c.errors) {
-            return raw.copy(keyPath, value)
+            return raw.with(keyPath, value)
         }
         return raw
     }
@@ -97,12 +97,12 @@ struct ConfigParserContext {
 
 protocol ParserProtocol<S>: Sendable {
     associatedtype T
-    associatedtype S where S: ConvenienceMutable
+    associatedtype S where S: Withable
     var keyPath: SendableWritableKeyPath<S, T> { get }
     var parse: @Sendable (OrderedJson, ConfigBacktrace, inout ConfigParserContext) -> ResOrConfigParseDiagnostic<T> { get }
 }
 
-struct Parser<S: ConvenienceMutable, T>: ParserProtocol {
+struct Parser<S: Withable, T>: ParserProtocol {
     let keyPath: SendableWritableKeyPath<S, T>
     let parse: @Sendable (OrderedJson, ConfigBacktrace, inout ConfigParserContext) -> ResOrConfigParseDiagnostic<T>
 
@@ -143,6 +143,7 @@ private let configParser: [String: any ParserProtocol<Config>] = [
     "default-root-container-layout": Parser(\.defaultRootContainerLayout, parseLayout),
     "default-root-container-orientation": Parser(\.defaultRootContainerOrientation, parseDefaultContainerOrientation),
 
+    "experimental-native-tabs": Parser(\.experimentalNativeTabs, parseBool),
     "start-at-login": Parser(\.startAtLogin, parseBool),
     "auto-reload-config": Parser(\.autoReloadConfig, parseBool),
     "automatically-unhide-macos-hidden-apps": Parser(\.automaticallyUnhideMacosHiddenApps, parseBool),
@@ -183,6 +184,7 @@ func parseDeprecatedAfterLoginCommand(_ raw: OrderedJson, _ backtrace: ConfigBac
     return .failure(.init(backtrace, msg))
 }
 
+// todo: issue warnings for unused query only commands like list-*
 func parseShellOfCommandsForConfig(_ raw: OrderedJson, _ backtrace: ConfigBacktrace, _ c: inout ConfigParserContext) -> Shell<any Command> {
     if let rawString = raw.asStringOrNil {
         return parseCommand(rawString, allowExecAndForget: true, allowEval: false).toResult().toParsedConfig(backtrace).getOrNil(appendErrorTo: &c.errors) ?? .empty
@@ -263,7 +265,7 @@ struct ParseConfigResult {
 
     var c = ConfigParserContext(configVersion: configVersion, errors: errors.consume(), warnings: [ConfigParseDiagnostic]())
 
-    var config = rawTable.parseTable(Config(), configParser, .emptyRoot, &c)
+    var config = rawTable.parseTable(Config(), configParser, .emptyRoot, &c, allowEmpty: true)
     config.configVersion = configVersion
 
     if let mapping = rawTable[keyMappingConfigRootKey].flatMap({ parseKeyMapping($0, .rootKey(keyMappingConfigRootKey), &c) }) {
@@ -313,6 +315,9 @@ struct ParseConfigResult {
             "Please consider migrating to 'config-version = \(ConfigVersion.max)'. " +
             "See https://nikitabobko.github.io/AeroSpace/guide#config-version for the migration guide."
         c.warnings.append(.init(.emptyRoot, msg))
+    }
+    if let running = unsafe _experimentalNativeTabs, running != config.experimentalNativeTabs {
+        c.warnings.append(.init(.rootKey("experimental-native-tabs"), "Restart AeroSpace to change it from \(running) to \(config.experimentalNativeTabs)"))
     }
     return ParseConfigResult(config: config, errors: c.errors, warnings: c.warnings)
 }
@@ -365,7 +370,7 @@ func parseTomlArray(_ raw: OrderedJson, _ backtrace: ConfigBacktrace) -> ResOrCo
     raw.asArrayOrNil.toResult(expectedActualTypeDiagnostic(expected: .array, actual: raw.tomlType, backtrace))
 }
 
-func parseTable<T: ConvenienceMutable>(
+func parseNonEmptyTable<T: Withable>(
     _ raw: OrderedJson,
     _ initial: T,
     _ fieldsParser: [String: any ParserProtocol<T>],
@@ -374,7 +379,7 @@ func parseTable<T: ConvenienceMutable>(
 ) -> T {
     switch raw {
         case .dict(let table):
-            return table.parseTable(initial, fieldsParser, backtrace, &c)
+            return table.parseTable(initial, fieldsParser, backtrace, &c, allowEmpty: false)
         default:
             c.errors.append(expectedActualTypeDiagnostic(expected: .table, actual: raw.tomlType, backtrace))
             return initial
@@ -473,12 +478,16 @@ enum TomlBacktraceItem: Equatable {
 }
 
 extension OrderedJson.JsonDict {
-    func parseTable<T: ConvenienceMutable>(
+    func parseTable<T: Withable>(
         _ initial: T,
         _ fieldsParser: [String: any ParserProtocol<T>],
         _ backtrace: ConfigBacktrace,
         _ c: inout ConfigParserContext,
+        allowEmpty: Bool,
     ) -> T {
+        if !allowEmpty && self.isEmpty {
+            c.errors.append(ConfigParseDiagnostic.init(backtrace, "empty table is not allowed here"))
+        }
         var raw = initial
 
         for (key, value) in self {

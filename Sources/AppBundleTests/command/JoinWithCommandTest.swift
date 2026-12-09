@@ -1,12 +1,13 @@
 @testable import AppBundle
 import Common
-import XCTest
+import Testing
 
 @MainActor
-final class JoinWithCommandTest: XCTestCase {
-    override func setUp() async throws { setUpWorkspacesForTests() }
+@Suite(.serializedGlobally)
+struct JoinWithCommandTest {
+    init() { setUpWorkspacesForTests() }
 
-    func testMoveIn() async {
+    @Test func testMoveIn() async {
         let root = Workspace.get(byName: name).rootTilingContainer.apply {
             TestWindow.new(id: 0, parent: $0)
             assertEquals(TestWindow.new(id: 1, parent: $0).focusWindow(), true)
@@ -23,7 +24,7 @@ final class JoinWithCommandTest: XCTestCase {
         ]))
     }
 
-    func testJoinWithContainer_movesIntoContainer() async {
+    @Test func testJoinWithContainer_movesIntoContainer() async {
         var window3: Window!
         let root = Workspace.get(byName: name).rootTilingContainer.apply {
             TestWindow.new(id: 1, parent: $0)
@@ -44,10 +45,10 @@ final class JoinWithCommandTest: XCTestCase {
                 .window(4),
             ]),
         ]))
-        assertEquals(focus.windowOrNil?.windowId, 2)
+        assertEquals(globalFocus.windowOrNil?.windowId, 2)
     }
 
-    func testJoinWithContainer_fromNestedWindow() async {
+    @Test func testJoinWithContainer_fromNestedWindow() async {
         var window4: Window!
         let root = Workspace.get(byName: name).rootTilingContainer.apply {
             TilingContainer.newVTiles(parent: $0, adaptiveWeight: 1).apply {
@@ -69,6 +70,25 @@ final class JoinWithCommandTest: XCTestCase {
             .v_tiles([
                 .h_tiles([.window(1), .window(2)]),
                 .h_tiles([.window(6), .window(4), .window(5)]),
+            ]),
+        ]))
+    }
+
+    @Test func testJoinWithMustBeFlattenedContainerOfWindow_joinsWithWindow() async {
+        let root = Workspace.get(byName: name).rootTilingContainer.apply {
+            assertEquals(TestWindow.new(id: 1, parent: $0).focusWindow(), true)
+            TilingContainer.newVTiles(parent: $0, adaptiveWeight: 1).apply {
+                TestWindow.new(id: 2, parent: $0).lifeStatus = .dead
+                TestWindow.new(id: 3, parent: $0)
+                $0.lifeStatus = .mustBeFlattened
+            }
+        }
+
+        await parseCommand("join-with right").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(root.layoutDescription, .h_tiles([
+            .v_tiles([
+                .window(1),
+                .v_tiles([.window(2), .window(3)]),
             ]),
         ]))
     }

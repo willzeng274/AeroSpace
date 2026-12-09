@@ -2,12 +2,18 @@ import AppKit
 import Common
 import Foundation
 
+nonisolated(unsafe) var _experimentalNativeTabs: Bool? = nil
+var experimentalNativeTabs: Bool { unsafe _experimentalNativeTabs == true }
+
 @MainActor public func initAppBundle() {
     Task.startUnstructured {
         initTerminationHandler()
         unsafe _isCli = false
+        unsafe _isUnitTest = false
         initServerArgs()
         await waitForAccessibilityPermission_nonCancellable()
+        // The default is 6 seconds. Change it to 1 second
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1)
         if isDebug {
             await toggleReleaseServerIfDebug(.off)
             interceptTermination(SIGINT)
@@ -16,11 +22,16 @@ import Foundation
 
         await bootstrapConfig_nonCancellable()
         _ = await reloadConfig_nonCancellable()
+        unsafe _experimentalNativeTabs = config.experimentalNativeTabs
 
         startUnixSocketServer()
         GlobalObserver.initObserver()
         Workspace.garbageCollectUnusedWorkspaces() // init workspaces
-        _ = Workspace.all.first?.focusWorkspace()
+        for monitor in Monitor.all {
+            _ = monitor.getWorkspacesContainerOrCreate().children.filterIsInstance(of: Workspace.self)
+                .min()?
+                .focusWorkspace()
+        }
         await runHeavyCompleteRefreshSession(
             .startup,
             // It's important for the first initialization to be non cancellable
@@ -48,7 +59,7 @@ import Foundation
 
 @MainActor
 private func smartLayoutAtStartup() {
-    let workspace = focus.workspace
+    let workspace = globalFocus.workspace
     let root = workspace.rootTilingContainer
     switch root.children.count <= 3 {
         case true: root.layout = .tiles

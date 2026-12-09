@@ -19,8 +19,7 @@ private var focusedApp: (any AbstractApp)? {
     }
 }
 
-/// - Parameter deferLayoutNotifications: See `MacApp.getFocusedWindow`.
 @MainActor
-func getNativeFocusedWindow(_ cm: CancellationMode, deferLayoutNotifications: Bool = false) async throws -> Window? {
-    try await focusedApp?.getFocusedWindow(cm, deferLayoutNotifications: deferLayoutNotifications)
+func getNativeFocusedWindow(_ cm: CancellationMode) async throws -> Window? {
+    try await focusedApp?.getFocusedWindow(cm)
 }

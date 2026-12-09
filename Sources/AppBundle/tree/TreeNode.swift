@@ -7,7 +7,7 @@ open class TreeNode: Equatable, AeroAny {
     fileprivate final weak var _parent: NonLeafTreeNodeObject? = nil
     final var parent: NonLeafTreeNodeObject? { _parent }
     private var adaptiveWeight: CGFloat
-    private let _mruChildren: MruStack<TreeNode> = MruStack()
+    let _mruChildren: MruStack<TreeNode> = MruStack()
     // Usages:
     // - resize with mouse
     // - makeFloatingWindowsSeenAsTiling in focus command
@@ -67,6 +67,10 @@ open class TreeNode: Equatable, AeroAny {
     @MainActor
     @discardableResult
     func bind(to newParent: NonLeafTreeNodeObject, adaptiveWeight: CGFloat, index: Int) -> BindingData? {
+        if isDebug, let newParent = newParent as? TilingContainer, newParent.lifeStatus != .alive {
+            die("Binding is possible only to alive TilingContainers")
+        }
+
         let result = unbindIfBound()
 
         if newParent === NilTreeNode.instance {
@@ -74,13 +78,15 @@ open class TreeNode: Equatable, AeroAny {
         }
         let relation = getChildParentRelation(child: self, parent: newParent) // Side effect: verify relation
         if adaptiveWeight == WEIGHT_AUTO {
-            self.adaptiveWeight = switch relation {
+            switch relation {
                 case .tiling(let newParent):
-                    CGFloat(newParent.children.sumOfDouble { $0.getWeight(newParent.orientation) }).div(newParent.children.count) ?? 1
+                    let newParentInhabitedChildren = newParent.inhabitedChildren
+                    let siblings = newParentInhabitedChildren.isEmpty ? newParent.children : newParentInhabitedChildren
+                    self.adaptiveWeight = CGFloat(siblings.sumOfDouble { $0.getWeight(newParent.orientation) }).div(siblings.count) ?? 1
                 case .floatingWindow, .macosNativeFullscreenWindow,
                      .rootTilingContainer, .macosNativeMinimizedWindow,
                      .shimContainerRelation, .macosPopupWindow, .macosNativeHiddenAppWindow:
-                    WEIGHT_DOESNT_MATTER
+                    self.adaptiveWeight = WEIGHT_DOESNT_MATTER
             }
         } else {
             self.adaptiveWeight = adaptiveWeight
@@ -115,7 +121,13 @@ open class TreeNode: Equatable, AeroAny {
 
     var mostRecentChild: TreeNode? { _mruChildren.mostRecent ?? children.last }
 
-    var mruChildren: MruStack<TreeNode> { _mruChildren }
+    var mostRecentInhabitedChild: TreeNode? {
+        _mruChildren.first { $0.tilingTreeNodeCasesOrDie().isInhabited } ?? inhabitedChildren.last
+    }
+
+    var inhabitedChildren: [TreeNode] {
+        children.filter { $0.tilingTreeNodeCasesOrDie().isInhabited }
+    }
 
     @discardableResult
     func unbindFromParent() -> BindingData {
@@ -126,18 +138,18 @@ open class TreeNode: Equatable, AeroAny {
         lhs === rhs
     }
 
-    private var userData: [String: Any] = [:]
-    func getUserData<T>(key: TreeNodeUserDataKey<T>) -> T? { userData[key.key] as! T? }
-    func putUserData<T>(key: TreeNodeUserDataKey<T>, data: T) {
+    private var userData: [UniqueToken: Any] = [:]
+    func getUserData<T>(key: TreeNodeLocal<T>) -> T? { userData[key.key] as! T? }
+    func putUserData<T>(key: TreeNodeLocal<T>, data: T) {
         userData[key.key] = data
     }
     @discardableResult
-    func cleanUserData<T>(key: TreeNodeUserDataKey<T>) -> T? { userData.removeValue(forKey: key.key) as! T? }
+    func cleanUserData<T>(key: TreeNodeLocal<T>) -> T? { userData.removeValue(forKey: key.key) as! T? }
 }
 
 // periphery:ignore - Generic T is used
-struct TreeNodeUserDataKey<T> {
-    let key: String
+struct TreeNodeLocal<T>: Sendable {
+    fileprivate var key = UniqueToken()
 }
 
 let WEIGHT_DOESNT_MATTER = CGFloat(-2)

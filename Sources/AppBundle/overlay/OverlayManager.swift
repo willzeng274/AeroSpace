@@ -5,19 +5,21 @@ import Common
 @MainActor
 final class OverlayManager {
     static let shared = OverlayManager()
-    private var pinnedWindows: [UInt32: PinnedWindow] = [:]
+    private var pinnedWindows: [OpaqueWindowId: PinnedWindow] = [:]
 
     private init() {}
 
     var hasPinnedWindows: Bool { !pinnedWindows.isEmpty }
 
-    func isPinned(windowId: UInt32) -> Bool { pinnedWindows[windowId] != nil }
+    func isPinned(windowId: OpaqueWindowId) -> Bool { pinnedWindows[windowId] != nil }
 
-    func pin(windowId: UInt32, frame: NSRect, macWindow: MacWindow) async -> Bool {
+    func pin(windowId: OpaqueWindowId, frame: NSRect, macWindow: MacWindow) async -> Bool {
         guard !isPinned(windowId: windowId) else { return true }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-            guard let scWindow = content.windows.first(where: { $0.windowID == windowId }) else { return false }
+            guard let nativeWindowId = macWindow.macApp.nativeWindowId(of: windowId),
+                  let scWindow = content.windows.first(where: { $0.windowID == nativeWindowId })
+            else { return false }
 
             let monitor = NSScreen.screens.first { $0.frame.intersects(frame) } ?? NSScreen.main
             let scaleFactor = Int(monitor?.backingScaleFactor ?? 2)
@@ -42,13 +44,13 @@ final class OverlayManager {
         }
     }
 
-    func unpin(windowId: UInt32) async {
+    func unpin(windowId: OpaqueWindowId) async {
         guard let pinned = pinnedWindows.removeValue(forKey: windowId) else { return }
         try? await pinned.stream.stopCapture()
         pinned.overlayWindow.close()
     }
 
-    nonisolated func handleWindowClosed(windowId: UInt32) {
+    nonisolated func handleWindowClosed(windowId: OpaqueWindowId) {
         Task.startUnstructured { @MainActor in
             guard let pinned = self.pinnedWindows.removeValue(forKey: windowId) else { return }
             try? await pinned.stream.stopCapture()
@@ -57,7 +59,7 @@ final class OverlayManager {
     }
 
     func updateOverlayState() {
-        let focusedWindowId = focus.windowOrNil?.windowId
+        let focusedWindowId = globalFocus.windowOrNil?.windowId
         for (windowId, pinned) in pinnedWindows {
             if focusedWindowId == windowId {
                 pinned.overlayWindow.orderOut(nil)
@@ -84,7 +86,7 @@ final class OverlayManager {
         try? await pinned.stream.updateConfiguration(makeStreamConfig(frame: frame, scaleFactor: scaleFactor))
     }
 
-    func handleOverlayClicked(windowId: UInt32) {
+    func handleOverlayClicked(windowId: OpaqueWindowId) {
         guard let pinned = pinnedWindows[windowId], let workspace = pinned.macWindow.nodeWorkspace else { return }
         Task.startUnstructured {
             guard let token: RunSessionGuard = .isServerEnabled else { return }
@@ -119,9 +121,9 @@ private struct PinnedWindow {
 
 final class OverlayPanel: NSPanelHud {
     let displayView: OverlayDisplayView
-    let pinnedWindowId: UInt32
+    let pinnedWindowId: OpaqueWindowId
 
-    init(frame: NSRect, windowId: UInt32) {
+    init(frame: NSRect, windowId: OpaqueWindowId) {
         pinnedWindowId = windowId
         displayView = OverlayDisplayView(frame: frame)
         super.init()

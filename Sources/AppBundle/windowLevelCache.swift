@@ -1,29 +1,25 @@
+import Common
 import CoreGraphics
 import Foundation
 
 @MainActor private var cache: [UInt32: MacOsWindowLevel] = [:]
 @MainActor private var wip: AwaitableOneTimeBroadcastLatch? = nil
 
-@MainActor func getWindowLevel(for windowId: UInt32, _ cm: CancellationMode) async throws -> MacOsWindowLevel? {
+@MainActor func getWindowLevel(forNativeId windowId: UInt32, _ cm: CancellationMode) async throws -> MacOsWindowLevel? {
     if let existing = cache[windowId] { return existing }
     if let wip {
         try await wip.await(cm)
         return cache[windowId]
     }
     let latch = AwaitableOneTimeBroadcastLatch()
+    defer { await latch.signalToAll() }
     wip = latch
     cache = await computeCache()
     wip = nil
-    // Read the cache before the suspension point below. Upstream signals from an async defer,
-    // which the Swift 6.3 toolchain this fork builds with doesn't have.
-    let level = cache[windowId]
-    await latch.signalToAll()
-    return level
+    return cache[windowId]
 }
 
 @concurrent private func computeCache() async -> [UInt32: MacOsWindowLevel] {
-    let state = signposter.beginInterval("windowLevelList")
-    defer { signposter.endInterval("windowLevelList", state) }
     var result: [UInt32: MacOsWindowLevel] = [:]
     let options = CGWindowListOption(arrayLiteral: .excludeDesktopElements, .optionAll)
     guard let cfArray = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [CFDictionary] else { return [:] }
