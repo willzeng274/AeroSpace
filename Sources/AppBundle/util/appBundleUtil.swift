@@ -153,10 +153,13 @@ extension Array {
     /// Starts the transform for every element before awaiting any of them, and returns the
     /// results in the order of the elements.
     @MainActor
-    func mapConcurrentlyOnMain<R>(_ transform: @escaping @Sendable @MainActor (Element) async throws -> R) async throws -> [R] {
+    func mapConcurrentlyOnMain<R>(
+        _ cm: CancellationMode = .cancellable,
+        _ transform: @escaping @Sendable @MainActor (Element) async throws -> R,
+    ) async throws -> [R] {
         try await withThrowingTaskGroup(of: (Int, MainActorRef<R>).self) { group in
             for (index, item) in enumerated() {
-                try checkCancellation()
+                try checkCancellation(cm)
                 group.addTask { @Sendable @MainActor in (index, MainActorRef(try await transform(item))) }
             }
             var results: [R?] = Array<R?>(repeating: nil, count: count)
