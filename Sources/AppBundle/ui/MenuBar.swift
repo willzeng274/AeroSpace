@@ -13,6 +13,17 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
         Divider()
 
         if viewModel.axPermissionStatus == .granted {
+            if viewModel.isAxApiDisabled {
+                Button {
+                    restartApp()
+                } label: {
+                    Label(
+                        "\(aeroSpaceAppName) lost macOS accessibility permission, likely due to an update. Restart...",
+                        systemImage: "exclamationmark.triangle.fill",
+                    )
+                }
+                Divider()
+            }
             if let token: RunSessionGuard = .isServerEnabled, viewModel.lastReloadConfigContainedWarnings {
                 Button {
                     Task.startUnstructured {
@@ -31,7 +42,7 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                 ForEach(viewModel.workspaces, id: \.name) { workspace in
                     Button {
                         Task.startUnstructured {
-                            try await runLightSession(.menuBarButton, token) { _ = Workspace.get(byName: workspace.name).focusWorkspace() }
+                            try await runLightSession(.menuBarButton, token) { _ = Workspace.getOrCreate(byName: workspace.name).focusWorkspace() }
                         }
                     } label: {
                         Toggle(isOn: .constant(workspace.isFocused)) {
@@ -42,7 +53,8 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
                 Divider()
             }
             Button {
-                NSWorkspace.shared.open(URL(string: "https://github.com/sponsors/nikitabobko").orDie())
+                guard let url = URL(string: "https://github.com/sponsors/nikitabobko") else { return }
+                NSWorkspace.shared.open(url)
                 viewModel.sponsorshipMessage = sponsorshipPrompts.randomElement().orDie()
             } label: {
                 Text("Sponsor AeroSpace on GitHub")
@@ -61,15 +73,13 @@ public func menuBar(viewModel: TrayMenuModel) -> some Scene { // todo should it 
             openConfigButton()
             reloadConfigButton(warningsAsErrors: false)
         } else {
-            Button("AeroSpace requires accessibility permission to move windows") {
+            Button("\(aeroSpaceAppName) needs macOS permission to move windows") {
                 viewModel.axPermissionStatus = .waitingWithPrompt
             }
+            Divider()
         }
         Button("Quit \(aeroSpaceAppName)") {
-            Task.startUnstructured {
-                terminationHandler?.beforeTermination()
-                terminateApp()
-            }
+            Task.startUnstructured { quitApp() }
         }.keyboardShortcut("Q", modifiers: .command)
     } label: {
         switch (viewModel.axPermissionStatus, viewModel.isEnabled) {

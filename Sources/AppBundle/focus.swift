@@ -38,7 +38,7 @@ private struct FrozenFocus: AeroAny, Equatable, Sendable {
 
     @MainActor var live: LiveFocus { // Important: don't access focus.monitorId here. monitorId is not part of the focus. Always prefer workspace
         let window: Window? = windowId.flatMap { Window.get(byId: $0) }
-        let workspace = Workspace.get(byName: workspaceName)
+        let workspace = Workspace.getOrCreate(byName: workspaceName)
 
         let workspaceFocus = workspace.toLiveFocus()
         let windowFocus = window?.toLiveFocusOrNil() ?? workspaceFocus
@@ -91,9 +91,7 @@ extension Workspace {
     @MainActor func focusWorkspace() -> Bool { setFocus(to: toLiveFocus()) }
 
     func toLiveFocus() -> LiveFocus {
-        // todo unfortunately mostRecentWindowRecursive may recursively reach empty rootTilingContainer
-        //      while floating or macos unconventional windows might be presented
-        if let wd = mostRecentWindowRecursive ?? anyLeafWindowRecursive {
+        if let wd = mostRecentWindowRecursive {
             LiveFocus(windowOrNil: wd, workspace: self)
         } else {
             LiveFocus(windowOrNil: nil, workspace: self) // emptyWorkspace
@@ -110,7 +108,7 @@ extension Workspace {
     }
 }
 @MainActor var prevFocusedWorkspaceDate: Date = .distantPast
-@MainActor var prevFocusedWorkspace: Workspace? { _prevFocusedWorkspaceName.map { Workspace.get(byName: $0) } }
+@MainActor var prevFocusedWorkspace: Workspace? { _prevFocusedWorkspaceName.map { Workspace.getOrCreate(byName: $0) } }
 
 // Focus history powers both `focus back|forward` and `focus-back-and-forth`.
 @MainActor private var focusHistory: [FrozenFocus] = []
@@ -230,7 +228,7 @@ private let maxFocusHistorySize = 100
                 environment[AEROSPACE_WINDOW_ID] = w.windowId.description
         }
         process.environment = environment
-        _ = Result { try process.run() }
+        _ = Res { try process.run() }
     }
 }
 

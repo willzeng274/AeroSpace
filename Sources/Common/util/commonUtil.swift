@@ -35,6 +35,7 @@ public func bugPrompt(_ __message: String = "", isDie: Bool = false, fileId: MyF
         die: \(isDie)
         Monitor count: \(NSScreen.screens.count)
         Displays have separate spaces: \(NSScreen.screensHaveSeparateSpaces)
+        experimentalNativeTabs: \(experimentalNativeTabs)
 
         Stacktrace:
         \(getStringStacktrace())
@@ -55,7 +56,7 @@ public func dieT<T>(_ __message: String = "", fileId: MyFileId = #myFileId) -> T
     if let terminationHandler, !recursionDetectorDuringTermination {
         MainActor.runSync {
             $recursionDetectorDuringTermination.withValue(true) {
-                terminationHandler.beforeTermination()
+                terminationHandler.beforeTermination(isDie: true)
             }
         }
     }

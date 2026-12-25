@@ -93,7 +93,7 @@ func runHeavyCompleteRefreshSession(
     let state = signposter.beginInterval(#function, "event: \(String(describing: event), privacy: .public)")
     defer { signposter.endInterval(#function, state) }
     if !TrayMenuModel.shared.isEnabled { return }
-    let res = await Result {
+    let res = await Res {
         try await $refreshSessionEvent.withValue(event) {
             let knownWindowIds = MacWindow.allWindowsMap.keys
             let nativeFocused = try await refreshStage("refresh.nativeFocus") { try await getNativeFocusedWindow(.cancellable) }
@@ -187,8 +187,8 @@ enum RunSessionGuard: Sendable {
     @MainActor
     static var isServerEnabled: Self? { TrayMenuModel.shared.isEnabled ? forceRun : nil }
     @MainActor
-    static func isServerEnabled(orIsEnableCommand command: (any Command)?) -> Self? {
-        command is EnableCommand ? .forceRun : .isServerEnabled
+    static func isServerEnabled(orIsAllowedWhenDisabled command: (any Command)?) -> Self? {
+        command is EnableCommand || command is QuitServerCommand ? .forceRun : .isServerEnabled
     }
     @MainActor
     static func checkServerIsEnabledOrDie(fileId: MyFileId = #myFileId) -> Self {
@@ -310,7 +310,12 @@ private func layoutWorkspaces() async throws {
         try await workspace.layoutWorkspace()
     }
     for workspace in Workspace.all where !workspace.isVisible {
-        let corner = monitorToOptimalHideCorner[workspace.workspaceMonitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
+
+        // hotfix: A concurrent refresh session may garbage collect the workspace while this loop is suspended
+        // todo: drop this hotfix after we linearize all sessions
+        guard let monitorInfo = workspace.nodeMonitorInfo else { continue }
+
+        let corner = monitorToOptimalHideCorner[monitorInfo.rect.topLeftCorner] ?? .bottomRightCorner
         for window in workspace.allLeafWindowsRecursive {
             try await (window as! MacWindow).hideInCorner(corner) // todo as!
         }

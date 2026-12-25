@@ -2,9 +2,6 @@ import AppKit
 import Common
 import Foundation
 
-nonisolated(unsafe) var _experimentalNativeTabs: Bool? = nil
-var experimentalNativeTabs: Bool { unsafe _experimentalNativeTabs == true }
-
 @MainActor public func initAppBundle() {
     Task.startUnstructured {
         initTerminationHandler()
@@ -16,14 +13,13 @@ var experimentalNativeTabs: Bool { unsafe _experimentalNativeTabs == true }
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1)
         if isDebug {
             await toggleReleaseServerIfDebug(.off)
-            interceptTermination(SIGINT)
-            interceptTermination(SIGKILL)
         }
 
         await bootstrapConfig_nonCancellable()
         _ = await reloadConfig_nonCancellable()
         unsafe _experimentalNativeTabs = config.experimentalNativeTabs
 
+        let persistedWorld = loadPersistedWorld()
         startUnixSocketServer()
         GlobalObserver.initObserver()
         Workspace.garbageCollectUnusedWorkspaces() // init workspaces
@@ -40,7 +36,11 @@ var experimentalNativeTabs: Bool { unsafe _experimentalNativeTabs == true }
             layoutWorkspaces: false,
         )
         try await runLightSession(.startup, .forceRun) {
-            smartLayoutAtStartup()
+            if let persistedWorld {
+                try await persistedWorld.restore()
+            } else {
+                smartLayoutAtStartup()
+            }
             _ = await config.afterStartupCommand.run(.defaultEnv, .emptyStdin)
         }
     }
