@@ -128,7 +128,7 @@ public struct CapturedStacktrace: CustomStringConvertible, Sendable {
         guard let symbols = unsafe backtrace_symbols(&frames, Int32(count)) else { return "" }
         defer { unsafe free(symbols) }
         return (0 ..< count)
-            .map { index in unsafe symbols[index].map { unsafe String(cString: $0) } ?? "?" }
+            .lazy.map { index in unsafe symbols[index].map { unsafe String(cString: $0) } ?? "?" }
             .joined(separator: "\n")
     }
 }
