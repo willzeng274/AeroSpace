@@ -432,7 +432,7 @@ extension AXUIElement: AxUiElementMock {
 
     @discardableResult func set<Attr: WritableAttr>(_ attr: Attr, _ value: Attr.T) -> Bool {
         if serverArgs.isReadOnly { return false }
-        let state = signposter.beginInterval(#function, "attr: \(attr.key) axTaskLocalAppThreadToken: \((axTaskLocalAppThreadToken?.idForDebug).prettyDescription)")
+        let state = signposter.beginInterval(#function, "attr: \(attr.key, privacy: .public)")
         defer { signposter.endInterval(#function, state) }
         guard let value = attr.setter(value) else { return false }
         return AXUIElementSetAttributeValue(self, attr.key as CFString, value) == .success

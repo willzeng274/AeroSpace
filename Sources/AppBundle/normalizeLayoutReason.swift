@@ -1,12 +1,24 @@
 import Common
+import Foundation
 
-@MainActor func normalizeLayoutReason() async throws {
-    for workspace in Workspace.all {
-        let windows: [Window] = workspace.allLeafWindowsRecursive
-        try await _normalizeLayoutReason(workspace: workspace, windows: windows)
+/// - Parameter pids: Normalize only the windows of these apps. `nil` normalizes all windows.
+@MainActor func normalizeLayoutReason(onlyAppsWithPids pids: Set<pid_t>? = nil) async throws {
+    func isIncluded(_ window: Window) -> Bool { pids?.contains(window.app.pid) ?? true }
+    let minimizedWindows = macosMinimizedWindowsContainer.children.filterIsInstance(of: Window.self).filter(isIncluded)
+    let workspaceWindows = Workspace.all.map { workspace in (workspace, workspace.allLeafWindowsRecursive.filter(isIncluded)) }
+
+    // Each app answers on its own thread. Ask about all windows at once, so one slow app
+    // doesn't hold up the answers of the others.
+    let cm = CancellationMode.cancellable
+    let allWindows = workspaceWindows.flatMap(\.1) + minimizedWindows
+    let states = try await allWindows.mapConcurrentlyOnMain(cm) { try await $0.getMacosWindowNativeState(cm) }
+    let stateByWindowId = Dictionary(zip(allWindows.map(\.windowId), states), uniquingKeysWith: { first, _ in first })
+
+    for (workspace, windows) in workspaceWindows {
+        try await _normalizeLayoutReason(workspace: workspace, windows: windows, stateByWindowId)
     }
-    try await _normalizeLayoutReason(workspace: globalFocus.workspace, windows: macosMinimizedWindowsContainer.children.filterIsInstance(of: Window.self))
-    try await validateStillPopups()
+    try await _normalizeLayoutReason(workspace: globalFocus.workspace, windows: minimizedWindows, stateByWindowId)
+    if pids == nil { try await validateStillPopups() }
 }
 
 @MainActor private func validateStillPopups() async throws {
@@ -21,10 +33,13 @@ import Common
     }
 }
 
-@MainActor private func _normalizeLayoutReason(workspace: Workspace, windows: [Window]) async throws {
-    let cm = CancellationMode.cancellable
-    let states = try await windows.mapConcurrentlyOnMain(cm) { try await $0.getMacosWindowNativeState(cm) }
-    for (window, state) in zip(windows, states) {
+@MainActor private func _normalizeLayoutReason(
+    workspace: Workspace,
+    windows: [Window],
+    _ stateByWindowId: [OpaqueWindowId: MacosWindowNativeState],
+) async throws {
+    for window in windows {
+        let state = stateByWindowId[window.windowId] ?? .normal
         let isMacosFullscreen = state == .nativeFullscreen
         let isMacosMinimized = state == .nativeMinimized
         let isMacosWindowOfHiddenApp = !isMacosFullscreen && !isMacosMinimized &&

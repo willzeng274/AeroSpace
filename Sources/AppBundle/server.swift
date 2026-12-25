@@ -88,7 +88,7 @@ private func newConnection(_ connection: NWConnection) async { // todo add exit 
                 let quitServerRequest = QuitServerRequest()
                 var answer: ServerAnswer =
                     await Res {
-                        try await runLightSession(.socketServer(command.args), token) { () throws in
+                        try await runLightSession(.socketServer(command.args), token, isReadOnlyQuery: command.isReadOnlyQuery) { () throws in
                             let env = CmdEnv.init(
                                 windowId: request.windowId.flattenOptional(),
                                 workspaceName: request.workspace.flattenOptional(),

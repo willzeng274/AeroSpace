@@ -56,11 +56,13 @@ struct Config: Withable {
     var onFocusChanged: Shell<any Command> = .empty
     // var onFocusedWorkspaceChanged: [any Command] = []
     var onFocusedMonitorChanged: Shell<any Command> = .empty
+    var onMonitorChanged: Shell<any Command> = .empty
 
     var gaps: Gaps = .zero
     var workspaceToMonitorForceAssignment: [String: [MonitorDescription]] = [:]
     var modes: [String: Mode] = [:]
     var onWindowDetected: [WindowDetectedCallback] = []
+    var onWindowClosed: Shell<any Command> = .empty
     var onModeChanged: Shell<any Command> = .empty
 }
 

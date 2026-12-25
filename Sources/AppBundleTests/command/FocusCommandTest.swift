@@ -346,4 +346,169 @@ struct FocusCommandTest {
         assertEquals(await parseCommand("focus --boundaries-action wrap-around-the-workspace dfs-next").cmdOrDie.run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
         assertEquals(globalFocus.windowOrNil?.windowId, 1)
     }
+
+    @Test func testFocusHistoryBackForward() async {
+        let workspace = Workspace.getOrCreate(byName: name)
+        var windows: [Window] = []
+        workspace.rootTilingContainer.apply {
+            windows = [
+                TestWindow.new(id: 1, parent: $0),
+                TestWindow.new(id: 2, parent: $0),
+                TestWindow.new(id: 3, parent: $0),
+            ]
+        }
+
+        for window in windows {
+            assertEquals(window.focusWindow(), true)
+            await checkOnFocusChangedCallbacks_nonCancellable()
+        }
+
+        assertEquals(await FocusCommand.new(historyNavigation: .back).run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
+        assertEquals(globalFocus.windowOrNil?.windowId, 2)
+        assertEquals(await FocusCommand.new(historyNavigation: .back).run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
+        assertEquals(globalFocus.windowOrNil?.windowId, 1)
+        assertEquals(await FocusCommand.new(historyNavigation: .forward).run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
+        assertEquals(globalFocus.windowOrNil?.windowId, 2)
+        assertEquals(await FocusCommand.new(historyNavigation: .forward).run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
+        assertEquals(globalFocus.windowOrNil?.windowId, 3)
+        assertEquals(await FocusCommand.new(historyNavigation: .forward).run(.defaultEnv, .emptyStdin).exitCode.rawValue, 2)
+    }
+
+    @Test func testFocusHistoryTruncatesForwardHistory() async {
+        let workspace = Workspace.getOrCreate(byName: name)
+        var windows: [Window] = []
+        workspace.rootTilingContainer.apply {
+            windows = [
+                TestWindow.new(id: 1, parent: $0),
+                TestWindow.new(id: 2, parent: $0),
+                TestWindow.new(id: 3, parent: $0),
+                TestWindow.new(id: 4, parent: $0),
+            ]
+        }
+
+        for window in windows.prefix(3) {
+            assertEquals(window.focusWindow(), true)
+            await checkOnFocusChangedCallbacks_nonCancellable()
+        }
+        assertEquals(await FocusCommand.new(historyNavigation: .back).run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
+        assertEquals(globalFocus.windowOrNil?.windowId, 2)
+
+        assertEquals(windows[3].focusWindow(), true)
+        await checkOnFocusChangedCallbacks_nonCancellable()
+        assertEquals(await FocusCommand.new(historyNavigation: .forward).run(.defaultEnv, .emptyStdin).exitCode.rawValue, 2)
+        assertEquals(await FocusCommand.new(historyNavigation: .back).run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
+        assertEquals(globalFocus.windowOrNil?.windowId, 2)
+    }
+
+    @Test func testFocusHistoryAtBeginning() async {
+        let workspace = Workspace.getOrCreate(byName: name)
+        let window = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
+        assertEquals(window.focusWindow(), true)
+        await checkOnFocusChangedCallbacks_nonCancellable()
+
+        assertEquals(await FocusCommand.new(historyNavigation: .back).run(.defaultEnv, .emptyStdin).exitCode.rawValue, 2)
+        assertEquals(globalFocus.windowOrNil?.windowId, 1)
+    }
+
+    @Test func testFocusHistorySeedsStartupFocus() async {
+        let workspace = Workspace.getOrCreate(byName: name)
+        let first = TestWindow.new(id: 1, parent: workspace.rootTilingContainer)
+        let second = TestWindow.new(id: 2, parent: workspace.rootTilingContainer)
+
+        assertEquals(first.focusWindow(), true)
+        await $refreshSessionEvent.withValue(.startup) {
+            await checkOnFocusChangedCallbacks_nonCancellable()
+        }
+        assertEquals(second.focusWindow(), true)
+        await checkOnFocusChangedCallbacks_nonCancellable()
+
+        assertEquals(await FocusCommand.new(historyNavigation: .back).run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
+        assertEquals(globalFocus.windowOrNil?.windowId, 1)
+    }
+
+    @Test func testFocusHistorySkipsClosedWindows() async {
+        let workspace = Workspace.getOrCreate(byName: name)
+        var windows: [Window] = []
+        workspace.rootTilingContainer.apply {
+            windows = [
+                TestWindow.new(id: 1, parent: $0),
+                TestWindow.new(id: 2, parent: $0),
+                TestWindow.new(id: 3, parent: $0),
+                TestWindow.new(id: 4, parent: $0),
+            ]
+        }
+
+        for window in windows {
+            assertEquals(window.focusWindow(), true)
+            await checkOnFocusChangedCallbacks_nonCancellable()
+        }
+        windows[2].closeAxWindow()
+
+        assertEquals(await FocusCommand.new(historyNavigation: .back).run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
+        assertEquals(globalFocus.windowOrNil?.windowId, 2)
+        assertEquals(await FocusCommand.new(historyNavigation: .forward).run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
+        assertEquals(globalFocus.windowOrNil?.windowId, 4)
+    }
+
+    @Test func testFocusBackAndForthUsesHistory() async {
+        let workspace = Workspace.getOrCreate(byName: name)
+        var windows: [Window] = []
+        workspace.rootTilingContainer.apply {
+            windows = [
+                TestWindow.new(id: 1, parent: $0),
+                TestWindow.new(id: 2, parent: $0),
+                TestWindow.new(id: 3, parent: $0),
+            ]
+        }
+
+        for window in windows {
+            assertEquals(window.focusWindow(), true)
+            await checkOnFocusChangedCallbacks_nonCancellable()
+        }
+
+        let command = FocusBackAndForthCommand(args: FocusBackAndForthCmdArgs(rawArgs: []))
+        assertEquals(await command.run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
+        await checkOnFocusChangedCallbacks_nonCancellable()
+        assertEquals(globalFocus.windowOrNil?.windowId, 2)
+        assertEquals(await command.run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
+        await checkOnFocusChangedCallbacks_nonCancellable()
+        assertEquals(globalFocus.windowOrNil?.windowId, 3)
+    }
+
+    @Test func testFocusBackAndForthSkipsClosedWindows() async {
+        let workspace = Workspace.getOrCreate(byName: name)
+        var windows: [Window] = []
+        workspace.rootTilingContainer.apply {
+            windows = [
+                TestWindow.new(id: 1, parent: $0),
+                TestWindow.new(id: 2, parent: $0),
+                TestWindow.new(id: 3, parent: $0),
+            ]
+        }
+
+        for window in windows {
+            assertEquals(window.focusWindow(), true)
+            await checkOnFocusChangedCallbacks_nonCancellable()
+        }
+        windows[1].closeAxWindow()
+
+        let command = FocusBackAndForthCommand(args: FocusBackAndForthCmdArgs(rawArgs: []))
+        assertEquals(await command.run(.defaultEnv, .emptyStdin).exitCode.rawValue, 0)
+        assertEquals(globalFocus.windowOrNil?.windowId, 1)
+    }
+
+    @Test func testFocusHistoryParsing() {
+        testParseSingleCommandSucc("focus back", FocusCmdArgs(rawArgs: [], historyNavigation: .back))
+        testParseSingleCommandSucc("focus forward", FocusCmdArgs(rawArgs: [], historyNavigation: .forward))
+        assertTrue(parseCommand("focus --ignore-floating back").errorOrNil?.contains("incompatible") == true)
+        assertTrue(parseCommand("focus --boundaries workspace back").errorOrNil?.contains("incompatible") == true)
+        assertTrue(parseCommand("focus --wrap-around back").errorOrNil?.contains("incompatible") == true)
+        assertTrue(parseCommand("focus --fail-if-fullscreen back").errorOrNil?.contains("require using") == true)
+    }
+}
+
+extension FocusCommand {
+    static func new(historyNavigation: HistoryNavigation) -> FocusCommand {
+        FocusCommand(args: FocusCmdArgs(rawArgs: [], historyNavigation: historyNavigation))
+    }
 }

@@ -6,15 +6,15 @@ private var resizeWithMouseTask: Task<(), any Error>? = nil
 
 func resizedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _: UnsafeMutableRawPointer?) {
     let notif = notif as String
+    signposter.emitEvent("axNotification", "\(notif, privacy: .public)")
     let nativeWindowId = ax.containingNativeWindowId().valueOrNil()
     let pid = axTaskLocalAppThreadToken.orDie().pid
     Task.startUnstructured { @MainActor in
         guard let token: RunSessionGuard = .isServerEnabled else { return }
-        guard let nativeWindowId,
-              let window = Window.get(byNativeId: nativeWindowId, pid: pid),
-              try await isManipulatedWithMouse(window)
-        else {
-            scheduleCancellableCompleteRefreshSession(.ax(notif))
+        let reportedWindow = nativeWindowId.flatMap { Window.get(byNativeId: $0, pid: pid) }
+        if let reportedWindow { (reportedWindow as? MacWindow)?.macApp.forgetRequestedFrame(reportedWindow.windowId) }
+        guard let window = reportedWindow, try await isManipulatedWithMouse(window) else {
+            scheduleCancellableCompleteRefreshSession(.ax(notif), sourceAppPid: pid)
             return
         }
         resizeWithMouseTask?.cancel()

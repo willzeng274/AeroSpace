@@ -29,6 +29,8 @@ final class AxSubscription {
         _ job: RunLoopJob,
         _ handlerToNotifKeyMapping: HandlerToNotifKeyMapping,
     ) throws -> Res<[AxSubscription], AXError> {
+        let state = signposter.beginInterval("axSubscribe")
+        defer { signposter.endInterval("axSubscribe", state) }
         var result: [AxSubscription] = []
         var visitedNotifKeys: Set<String> = []
         for unsafe (handler, notifKeys) in unsafe handlerToNotifKeyMapping {

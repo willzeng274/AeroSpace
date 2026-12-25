@@ -10,6 +10,13 @@ protocol Command: AeroAny, Equatable, Sendable {
 
     /// We should reset closedWindowsCache when the command can potentially change the tree
     var shouldResetClosedWindowsCache: Bool { get }
+
+    /// The command only reports state, so running it requires neither a relayout nor a refresh.
+    var isReadOnlyQuery: Bool { get }
+}
+
+extension Command {
+    var isReadOnlyQuery: Bool { false }
 }
 
 extension Command {

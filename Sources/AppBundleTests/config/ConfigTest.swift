@@ -558,6 +558,8 @@ struct ConfigTest {
             on-focus-changed = 'focus left'
             on-mode-changed = ['focus right', 'focus up']
             on-focused-monitor-changed = 'focus down'
+            on-monitor-changed = 'exec-and-forget sketchybar --trigger aerospace_monitor_change'
+            on-window-closed = 'exec-and-forget sketchybar --trigger aerospace_window_change'
             """,
         )
         assertEquals(result.errors, [])
@@ -565,6 +567,8 @@ struct ConfigTest {
         #expect(result.config.onFocusChanged.flatten()[0] is FocusCommand)
         assertEquals(result.config.onModeChanged.flatten().count, 2)
         assertEquals(result.config.onFocusedMonitorChanged.flatten().count, 1)
+        assertEquals(result.config.onMonitorChanged.flatten().count, 1)
+        assertEquals(result.config.onWindowClosed.flatten().count, 1)
     }
 
     @Test func testOnFocusChangedTypeError() {

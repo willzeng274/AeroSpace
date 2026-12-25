@@ -117,3 +117,15 @@ extension MonitorInfo {
         rearrangeMonitors()
     }
 }
+
+@MainActor private var previousMonitorCount = NSScreen.screens.count
+
+/// Fire after layout completes so external consumers observe the final monitor/workspace state.
+@MainActor
+func checkOnMonitorChangedCallback() async {
+    let currentMonitorCount = globalUnsortedMonitorInfos.count
+    guard currentMonitorCount != previousMonitorCount else { return }
+    previousMonitorCount = currentMonitorCount
+    broadcastEvent(.monitorChanged(monitorCount: currentMonitorCount))
+    _ = await config.onMonitorChanged.run(.defaultEnv, CmdIoImpl.emptyStdinIgnoringOut)
+}

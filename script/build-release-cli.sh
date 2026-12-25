@@ -27,7 +27,7 @@ cp -r "$cli_bin_path/aerospace" .release/aerospace
 # Binary reproducibility: strip non-portable rpaths
 # https://github.com/swiftlang/swift-package-manager/issues/10760
 /usr/bin/xcrun objdump --macho --rpaths --no-leading-headers --arch all .release/aerospace |
-    grep -vE '^(@|/usr/lib/swift$)' |
+    { grep -vE '^(@|/usr/lib/swift$)' || true; } | # grep exits 1 when every rpath is portable
     sort -u |
     while IFS= read -r rpath; do
         install_name_tool -delete_rpath "$rpath" .release/aerospace

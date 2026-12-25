@@ -26,9 +26,10 @@ extension TreeNode {
                 lastAppliedLayoutPhysicalRect = physicalRect
                 lastAppliedLayoutVirtualRect = virtual
                 try await workspace.rootTilingContainer.layoutRecursive(point, width: width, height: height, virtual: virtual, context)
+                context.tileFrames.apply()
                 try await workspace.floatingWindowsContainer.layoutRecursive(point, width: width, height: height, virtual: virtual, context)
             case .floatingWindowsContainer(let container):
-                let windows = container.children.filterIsInstance(of: Window.self)
+                let windows = container.children.filterIsInstance(of: Window.self).filter { !$0.isAwaitingOnWindowDetected }
                 // todo make it parallel among different workspaces. Get rid of 'try await'
                 let cm = CancellationMode.cancellable
                 let rects = try await windows.mapConcurrentlyOnMain(cm) { try await $0.getAxRect(cm) } // Probably not idempotent
@@ -38,15 +39,17 @@ extension TreeNode {
                     window.layoutFloatingWindow(context, windowRect)
                 }
             case .window(let window):
+                if window.isAwaitingOnWindowDetected { break }
                 if window.windowId != currentlyManipulatedWithMouseWindowId {
                     lastAppliedLayoutVirtualRect = virtual
                     if window.isFullscreen && window == context.workspace.rootTilingContainer.mostRecentWindowRecursive {
                         lastAppliedLayoutPhysicalRect = nil
                         window.layoutFullscreen(context)
                     } else {
+                        let isFirstLayout = lastAppliedLayoutPhysicalRect == nil
                         lastAppliedLayoutPhysicalRect = physicalRect
                         window.isFullscreen = false
-                        window.setAxFrame(point, CGSize(width: width, height: height))
+                        context.tileFrames.add(window, point, CGSize(width: width, height: height), isFirstLayout: isFirstLayout)
                     }
                 }
             case .tilingContainer(let container):
@@ -65,13 +68,33 @@ extension TreeNode {
     }
 }
 
+/// The frames of tiled windows computed by one layout pass over a workspace.
+@MainActor
+private final class TileFrames {
+    private var frames: [(window: Window, topLeft: Point, size: CGSize, isFirstLayout: Bool)] = []
+
+    func add(_ window: Window, _ topLeft: Point, _ size: CGSize, isFirstLayout: Bool) {
+        frames.append((window, topLeft, size, isFirstLayout))
+    }
+
+    /// An app resizes its windows one after another. A window that was never laid out still has
+    /// the frame its app picked, so it goes ahead of the siblings that only make room for it.
+    func apply() {
+        for frame in frames where frame.isFirstLayout { frame.window.setAxFrame(frame.topLeft, frame.size) }
+        for frame in frames where !frame.isFirstLayout { frame.window.setAxFrame(frame.topLeft, frame.size) }
+        frames = []
+    }
+}
+
 private struct LayoutContext {
     let workspace: Workspace
     let resolvedGaps: ResolvedGaps
+    let tileFrames: TileFrames
 
     @MainActor
     init(_ workspace: Workspace) {
         self.workspace = workspace
+        self.tileFrames = TileFrames()
         self.resolvedGaps = ResolvedGaps(gaps: config.gaps, monitor: workspace.workspaceMonitorInfo)
     }
 }
@@ -80,7 +103,13 @@ extension Window {
     @MainActor
     fileprivate func layoutFloatingWindow(_ context: LayoutContext, _ windowRect: Rect?) {
         let workspace = context.workspace
-        let currentMonitor = windowRect?.center.monitorApproximation
+        let workspaceMonitor = workspace.workspaceMonitorInfo
+        // Prefer the workspace's monitor while the center is still inside it. Approximation near
+        // adjoining monitor edges can otherwise select the neighbor and reapply a proportional
+        // move on every workspace switch, slowly drifting the window toward the top-left.
+        let currentMonitor = windowRect.map {
+            workspaceMonitor.rect.contains($0.center) ? workspaceMonitor : $0.center.monitorApproximation
+        }
         if let currentMonitor, let windowRect, workspace != currentMonitor.visibleWorkspace {
             let windowTopLeftCorner = windowRect.topLeftCorner
             let xProportion = (windowTopLeftCorner.x - currentMonitor.visibleRect.topLeftX) / currentMonitor.visibleRect.width
@@ -113,12 +142,19 @@ extension Window {
 }
 
 extension TilingContainer {
+    /// Children that take part in the layout. Windows still awaiting their `on-window-detected`
+    /// callbacks are left out: reserving space for a window that is about to be moved elsewhere
+    /// makes its siblings jump, and the space is handed back a moment later.
+    @MainActor
+    private var layoutChildren: [TreeNode] {
+        inhabitedChildren.filter { ($0 as? Window)?.isAwaitingOnWindowDetected != true }
+    }
+
     @MainActor
     fileprivate func layoutTiles(_ point: Point, width: CGFloat, height: CGFloat, virtual: Rect, _ context: LayoutContext) async throws {
         var point = point
         var virtualPoint = virtual.topLeftCorner
-
-        let inhabitedChildren = inhabitedChildren
+        let inhabitedChildren = layoutChildren
 
         guard let delta = ((orientation == .h ? width : height) - CGFloat(inhabitedChildren.sumOfDouble { $0.getWeight(orientation) }))
             .div(inhabitedChildren.count) else { return }
@@ -152,9 +188,10 @@ extension TilingContainer {
 
     @MainActor
     fileprivate func layoutAccordion(_ point: Point, width: CGFloat, height: CGFloat, virtual: Rect, _ context: LayoutContext) async throws {
-        let inhabitedChildren = inhabitedChildren
+        let inhabitedChildren = layoutChildren
 
-        guard let mruIndex: Int = mostRecentInhabitedChild?.ownIndex(in: .inhabitedOnly) else { return }
+        guard let mostRecentInhabitedChild else { return }
+        let mruIndex: Int = inhabitedChildren.firstIndex { $0 === mostRecentInhabitedChild } ?? 0
         for (index, child) in inhabitedChildren.enumerated() {
             let padding = CGFloat(config.accordionPadding)
             let (lPadding, rPadding): (CGFloat, CGFloat) = switch index {

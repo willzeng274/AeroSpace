@@ -95,6 +95,7 @@ EOF
 check-rpaths .release/aerospace "$expected_cli_rpaths"
 
 expected_app_dylibs=$(cat <<EOF
+	/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight
 	/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
 	/usr/lib/libobjc.A.dylib
 	/usr/lib/libSystem.B.dylib
@@ -105,7 +106,10 @@ expected_app_dylibs=$(cat <<EOF
 	/System/Library/Frameworks/CoreAudio.framework/Versions/A/CoreAudio
 	/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
 	/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics
+	/System/Library/Frameworks/CoreVideo.framework/Versions/A/CoreVideo
 	/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit
+	/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore
+	/System/Library/Frameworks/ScreenCaptureKit.framework/Versions/A/ScreenCaptureKit
 	/System/Library/Frameworks/Security.framework/Versions/A/Security
 	/System/Library/Frameworks/ServiceManagement.framework/Versions/A/ServiceManagement
 	/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI

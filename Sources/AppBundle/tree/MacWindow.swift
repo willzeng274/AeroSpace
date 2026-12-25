@@ -4,6 +4,7 @@ import Common
 final class MacWindow: Window {
     let macApp: MacApp
     private var prevUnhiddenProportionalPositionInsideWorkspaceRect: Point?
+    private var prevUnhiddenMonitorSize: CGSize?
 
     @MainActor private init(
         _ id: OpaqueWindowId,
@@ -24,6 +25,8 @@ final class MacWindow: Window {
     @discardableResult
     static func getOrRegister(windowId: OpaqueWindowId, macApp: MacApp) async throws -> MacWindow? {
         if let existing = allWindowsMap[windowId] { return existing }
+        let state = signposter.beginInterval("registerWindow")
+        defer { signposter.endInterval("registerWindow", state) }
         let rect = try await macApp.getAxRect(windowId, .cancellable)
         let data = try await unbindAndGetBindingDataForNewWindow(
             windowId,
@@ -39,7 +42,9 @@ final class MacWindow: Window {
         // atomic synchronous section
         if let existing = allWindowsMap[windowId] { return existing }
         let window = MacWindow(windowId, macApp, lastFloatingSize: rect?.size, parent: data.parent, adaptiveWeight: data.adaptiveWeight, index: data.index)
+        window.isAwaitingOnWindowDetected = true
         allWindowsMap[windowId] = window
+        defer { window.isAwaitingOnWindowDetected = false }
 
         try await debugWindowsIfRecording(window, .cancellable)
         if try await !restoreClosedWindowsCacheIfNeeded(newlyDetectedWindow: window) {
@@ -91,19 +96,31 @@ final class MacWindow: Window {
         if MacWindow.allWindowsMap.removeValue(forKey: windowId) == nil {
             return
         }
+        hasUnreportedClosedWindow = true
+        OverlayManager.shared.handleWindowClosed(windowId: windowId)
         if !skipClosedWindowsCache { cacheClosedWindowIfNeeded() }
         let parent = unbindFromParent().parent
         let deadWindowWorkspace = parent.nodeWorkspace
         let focus = globalFocus
-        if let deadWindowWorkspace, deadWindowWorkspace == focus.workspace ||
+        // macOS can move native focus to another same-app window before the AX destruction
+        // notification reaches us. Use workspace visibility instead of that already-corrupted
+        // focus value to decide whether the closing window needs focus recovery.
+        let deadWorkspaceIsVisible = deadWindowWorkspace.map { workspace in
+            globalUnsortedMonitorInfos.contains { $0.visibleWorkspace == workspace }
+        } ?? false
+        if let deadWindowWorkspace, deadWorkspaceIsVisible ||
             deadWindowWorkspace == prevFocusedWorkspace && prevFocusedWorkspaceDate.distance(to: .now) < 1
         {
             switch parent.cases {
+                case .floatingWindowsContainer where focus.windowOrNil?.app.pid == app.pid:
+                    // Let an app manage focus when one of its own dialogs or child frames closes.
+                    // Recalculating here makes Emacs posframes and similar popups jump to another app.
+                    break
                 case .tilingContainer, .floatingWindowsContainer, .macosHiddenAppsWindowsContainer, .macosFullscreenWindowsContainer:
                     let deadWindowFocus = deadWindowWorkspace.toLiveFocus()
                     _ = setFocus(to: deadWindowFocus)
                     // Guard against "Apple Reminders popup" bug: https://github.com/nikitabobko/AeroSpace/issues/201
-                    if focus.windowOrNil?.app.pid != app.pid {
+                    if deadWindowFocus.windowOrNil?.app.pid != app.pid {
                         // Force focus to fix macOS annoyance with focused apps without windows.
                         //   https://github.com/nikitabobko/AeroSpace/issues/65
                         deadWindowFocus.windowOrNil?.nativeFocus()
@@ -150,6 +167,7 @@ final class MacWindow: Window {
                 let absolutePoint = topLeftCorner - monitorRect.topLeftCorner
                 prevUnhiddenProportionalPositionInsideWorkspaceRect =
                     Point(x: absolutePoint.x / monitorRect.width, y: absolutePoint.y / monitorRect.height)
+                prevUnhiddenMonitorSize = CGSize(width: monitorRect.width, height: monitorRect.height)
                 if isFloating {
                     lastFloatingSize = windowRect.size
                 }
@@ -185,12 +203,15 @@ final class MacWindow: Window {
                 let workspaceRect = nodeWorkspace.workspaceMonitorInfo.rect
                 var newX = workspaceRect.topLeftX + workspaceRect.width * prevUnhiddenProportionalPositionInsideWorkspaceRect.x
                 var newY = workspaceRect.topLeftY + workspaceRect.height * prevUnhiddenProportionalPositionInsideWorkspaceRect.y
-                // todo we probably should replace lastFloatingSize with proper floating window sizing
-                // https://github.com/nikitabobko/AeroSpace/issues/1519
-                let windowWidth = lastFloatingSize?.width ?? 0
-                let windowHeight = lastFloatingSize?.height ?? 0
-                newX = newX.coerce(in: workspaceRect.minX ... max(workspaceRect.minX, workspaceRect.maxX - windowWidth))
-                newY = newY.coerce(in: workspaceRect.minY ... max(workspaceRect.minY, workspaceRect.maxY - windowHeight))
+                let workspaceSize = CGSize(width: workspaceRect.width, height: workspaceRect.height)
+                if workspaceSize != prevUnhiddenMonitorSize {
+                    // Coerce only when moving between different-sized monitors. On the same
+                    // monitor, retain intentionally partially off-screen floating positions.
+                    let windowWidth = lastFloatingSize?.width ?? 0
+                    let windowHeight = lastFloatingSize?.height ?? 0
+                    newX = newX.coerce(in: workspaceRect.minX ... max(workspaceRect.minX, workspaceRect.maxX - windowWidth))
+                    newY = newY.coerce(in: workspaceRect.minY ... max(workspaceRect.minY, workspaceRect.maxY - windowHeight))
+                }
 
                 setAxFrame(Point(x: newX, y: newY), nil)
             case .macosNativeFullscreenWindow, .macosNativeHiddenAppWindow, .macosNativeMinimizedWindow,
@@ -198,6 +219,7 @@ final class MacWindow: Window {
         }
 
         self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
+        self.prevUnhiddenMonitorSize = nil
     }
 
     override var isHiddenInCorner: Bool {
@@ -257,6 +279,18 @@ private func unbindAndGetBindingDataForNewTilingWindow(_ workspace: Workspace, w
     }
 }
 
+/// Set when a window leaves the model, cleared once `on-window-closed` has run for it.
+@MainActor private var hasUnreportedClosedWindow = false
+
+/// Runs `on-window-closed` once for all windows closed since the last call. It runs after the
+/// layout, so the commands see the remaining windows in their new places.
+@MainActor
+func checkOnWindowClosedCallback() async {
+    guard hasUnreportedClosedWindow else { return }
+    hasUnreportedClosedWindow = false
+    _ = await config.onWindowClosed.run(.defaultEnv, CmdIoImpl.emptyStdinIgnoringOut)
+}
+
 @MainActor
 func runOnWindowDetected(ifConventional window: Window) async {
     switch window.windowParentCases {
@@ -306,9 +340,6 @@ extension WindowDetectedCallback {
                 if let startupMatcher = matcher.duringAeroSpaceStartup, startupMatcher != isStartup {
                     return false
                 }
-                if let regex = matcher.windowTitleRegexSubstring, (try? await window.getTitle(.nonCancellable))?.contains(caseInsensitiveRegex: regex) != true {
-                    return false
-                }
                 if let appId = matcher.appId, appId != window.app.rawAppBundleId {
                     return false
                 }
@@ -316,6 +347,10 @@ extension WindowDetectedCallback {
                     return false
                 }
                 if let workspace = matcher.workspace, workspace != window.nodeWorkspace?.name {
+                    return false
+                }
+                // The title needs a round trip to the app, so it is checked last.
+                if let regex = matcher.windowTitleRegexSubstring, (try? await window.getTitle(.nonCancellable))?.contains(caseInsensitiveRegex: regex) != true {
                     return false
                 }
                 return true
