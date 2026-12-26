@@ -32,6 +32,9 @@ func initTerminationHandler() {
 private struct AppServerTerminationHandler: TerminationHandler {
     @MainActor
     func beforeTermination(isDie: Bool) {
+        // Nothing below can be allowed to lose the layout. During die the tree may be broken and saving it may die again,
+        // so that case is saved last.
+        if !isDie { savePersistedWorld(isDie: false) }
         // Make all windows fullscreen before Quit
         for window in MacWindow.allWindowsMap.values {
             // makeAllWindowsVisibleAndRestoreSize may be invoked when something went wrong (e.g. some windows are unbound)
@@ -45,8 +48,7 @@ private struct AppServerTerminationHandler: TerminationHandler {
             )
             window.macApp.setAxFrameForTermination(window.windowId, point, windowSize)
         }
-        // After restoring the windows because the tree may be broken during die, and saving it may die again
-        savePersistedWorld(isDie: isDie)
+        if isDie { savePersistedWorld(isDie: true) }
         if isDebug {
             let semaphore = DispatchSemaphore(value: 0)
             // Use Task.detached to avoid inheriting @MainActor.

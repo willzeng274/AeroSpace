@@ -237,17 +237,14 @@ final class MacApp: AbstractApp {
 
     func setAxFrameForTermination(_ windowId: OpaqueWindowId, _ topLeft: Point?, _ size: CGSize?) {
         cancelFrameJob(windowId)
-        let semaphore = DispatchSemaphore(value: 0)
-        let job = withWindowAsync(windowId, .nonCancellable) { [axApp] window, job in
+        let future = CompletableFuture<()>()
+        let job = withWindowAsync(windowId, .nonCancellable, ifClosed: { future.complete(()) }) { [axApp] window, job in
             try? disableAnimations(app: axApp.threadGuarded, job) {
                 try setFrame(window, topLeft, size, job)
             }
-            semaphore.signal()
+            future.complete(())
         }
-        switch job.isCancelled {
-            case true: return
-            case false: semaphore.wait()
-        }
+        if !job.isCancelled { _ = future.blockingGet(timeout: terminationTimeout) }
     }
 
     func getAxWindowsCount(_ cm: CancellationMode) async throws -> Int? {
@@ -264,13 +261,10 @@ final class MacApp: AbstractApp {
 
     func getAxRectForTermination(_ windowId: OpaqueWindowId) -> Rect? {
         let future = CompletableFuture<Rect?>()
-        let job = withWindowAsync(windowId, .nonCancellable) { window, _ in
+        let job = withWindowAsync(windowId, .nonCancellable, ifClosed: { future.complete(nil) }) { window, _ in
             future.complete(AppBundle::getAxRect(window: window))
         }
-        return switch job.isCancelled {
-            case true: nil
-            case false: future.blockingGet()
-        }
+        return job.isCancelled ? nil : future.blockingGet(timeout: terminationTimeout) ?? nil
     }
 
     func isWindowHeuristic(_ windowId: OpaqueWindowId, _ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> ResOrTimeout<Bool> {
@@ -523,14 +517,24 @@ final class MacApp: AbstractApp {
         }
     }
 
-    private func withWindowAsync(_ windowId: OpaqueWindowId, _ cm: CancellationMode, _ body: @Sendable @escaping (AXUIElement, RunLoopJob) throws -> ()) -> RunLoopJob {
+    /// - Parameter ifClosed: Called instead of `body` if the window is gone by the time its app's thread gets to it.
+    private func withWindowAsync(
+        _ windowId: OpaqueWindowId,
+        _ cm: CancellationMode,
+        ifClosed: @Sendable @escaping () -> () = {},
+        _ body: @Sendable @escaping (AXUIElement, RunLoopJob) throws -> (),
+    ) -> RunLoopJob {
         guard let nativeWindowId = nativeWindowId(of: windowId) else { return .cancelled }
         return thread?.runInLoopAsync(job: RunLoopJob(cm)) { [windows] job in
-            guard let window = windows.threadGuarded[nativeWindowId] else { return }
+            guard let window = windows.threadGuarded[nativeWindowId] else { return ifClosed() }
             try? body(window.ax, job)
         } ?? .cancelled
     }
 }
+
+/// How long quitting waits for one answer from an app. Slightly more than the 1 second accessibility timeout, which
+/// apps that hang run into.
+private let terminationTimeout = DispatchTimeInterval.milliseconds(1_500)
 
 /// A frame handed to `MacApp.setAxFrame`.
 private struct RequestedFrame {

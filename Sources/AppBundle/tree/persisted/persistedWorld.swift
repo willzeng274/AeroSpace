@@ -127,9 +127,15 @@ struct PersistedWindowId: Codable, Hashable, Sendable {
     ((node.parent as? TilingContainer)?.orientation).map { node.getWeight($0) }
 }
 
+@MainActor private var lastSavedWorld: Data? = nil
+
+/// Called after every refresh, so that the layout also survives a crash or a force quit.
 @MainActor func savePersistedWorld(isDie: Bool) {
-    guard let data = try? JSONEncoder().encode(PersistedWorld(isDie: isDie)) else { return }
-    try? data.write(to: persistedWorldUrl, options: .atomic)
+    if isUnitTest { return }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys // The same layout has to give the same data
+    guard let data = try? encoder.encode(PersistedWorld(isDie: isDie)), data != lastSavedWorld else { return }
+    if (try? data.write(to: persistedWorldUrl, options: .atomic)) != nil { lastSavedWorld = data }
 }
 
 @MainActor func loadPersistedWorld() -> PersistedWorld? {

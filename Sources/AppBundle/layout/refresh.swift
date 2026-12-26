@@ -132,6 +132,8 @@ func runHeavyCompleteRefreshSession(
             await checkOnWindowClosedCallback()
             await checkOnMonitorChangedCallback()
             if OverlayManager.shared.hasPinnedWindows { OverlayManager.shared.updateOverlayState() }
+            // At startup the saved layout hasn't been restored yet
+            if !event.isStartup { savePersistedWorld(isDie: false) }
         }
     }
     switch res {
