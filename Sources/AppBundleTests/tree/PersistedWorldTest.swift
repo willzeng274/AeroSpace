@@ -55,6 +55,16 @@ struct PersistedWorldTest {
         assertEquals(b.layoutDescription, expectedB)
     }
 
+    @Test func testRestoreKeepsWindowsOpenedInAPersistedWorkspaceSince() async throws {
+        let a = Workspace.getOrCreate(byName: "a")
+        TestWindow.new(id: 1, parent: a.rootTilingContainer)
+        let world = PersistedWorld(isDie: false)
+        TestWindow.new(id: 2, parent: a.rootTilingContainer)
+
+        try await world.restore()
+        assertEquals(a.allLeafWindowsRecursive.map(\.windowId.rawId).sorted(), [1, 2])
+    }
+
     @Test func testRestoreSkipsMissingWindowsAndKeepsUnknownWindows() async throws {
         let a = Workspace.getOrCreate(byName: "a").apply {
             $0.rootTilingContainer.apply {
