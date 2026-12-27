@@ -16,4 +16,9 @@ extension MonitorInfo {
         let origin = self.rect.topLeftCorner
         return sorted.firstIndex { $0.rect.topLeftCorner == origin }.map { $0 + 1 }
     }
+
+    func isSameMonitorState(as other: MonitorInfo) -> Bool {
+        name == other.name && isMain == other.isMain && rect == other.rect && visibleRect == other.visibleRect &&
+            monitorAppKitNsScreenScreensId == other.monitorAppKitNsScreenScreensId
+    }
 }

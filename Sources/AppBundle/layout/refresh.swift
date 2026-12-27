@@ -123,7 +123,6 @@ func runHeavyCompleteRefreshSession(
                 try checkCancellation(.cancellable)
             }
             try await refreshStage("refresh.allApps") { try await refresh() }
-            gcMonitors()
 
             updateTrayText()
             SecureInputPanel.shared.refresh()
@@ -200,6 +199,7 @@ enum RunSessionGuard: Sendable {
 
 @MainActor
 func refreshModel_nonCancellable() async {
+    refreshMonitors()
     if refreshSessionEvent?.isFocusFollowsMouse == true {
         await checkOnFocusChangedCallbacks_nonCancellable()
     } else {

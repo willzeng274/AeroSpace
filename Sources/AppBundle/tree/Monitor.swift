@@ -112,10 +112,14 @@ extension MonitorInfo {
     }
 }
 
-@MainActor func gcMonitors() {
-    if pointToMonitor.count != globalUnsortedMonitorInfos.count {
-        rearrangeMonitors()
+/// Takes over what macOS says about the monitors now. The number of monitors isn't enough to notice
+/// a change: another monitor or resolution can take the place of the old one at the same corner.
+@MainActor func refreshMonitors() {
+    let current = globalUnsortedMonitorInfos
+    let isUpToDate = pointToMonitor.count == current.count && current.allSatisfy { info in
+        pointToMonitor[info.rect.topLeftCorner]?.info.isSameMonitorState(as: info) == true
     }
+    if !isUpToDate { rearrangeMonitors() }
 }
 
 @MainActor private var previousMonitorCount = NSScreen.screens.count
